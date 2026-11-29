@@ -432,10 +432,15 @@ enum PSI {
 
     /// セクション全体（CRC を含む）の CRC が 0 になるか
     static func crcIsValid(_ section: [UInt8]) -> Bool {
+        crc32(section) == 0
+    }
+
+    /// MPEG-2 の CRC-32（セクションの末尾に付ける値。CRC まで含めて計算すると 0 になる）
+    static func crc32<Bytes: Sequence>(_ bytes: Bytes) -> UInt32 where Bytes.Element == UInt8 {
         var crc: UInt32 = 0xFFFF_FFFF
-        for byte in section {
+        for byte in bytes {
             crc = (crc << 8) ^ table[Int(((crc >> 24) ^ UInt32(byte)) & 0xFF)]
         }
-        return crc == 0
+        return crc
     }
 }

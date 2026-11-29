@@ -7,7 +7,7 @@ import os
 // 並べる局は番組表と同じ（nasne のチャンネル一覧〔地上〕から、リモコンキーの順。サブチャンネルは番組表の設定に従う。
 // 2026-11-20 に決めた）。それぞれを DLNA のライブの局（`0/video/LiveTuner/DTTB` の item）と、nid・tsid・svid の組で突き合わせる
 // （同じ空間であることは で確かめた）。ライブの局に無い・配信の在りかの無い局は、見られない局として理由を添える。
-// 帯域は地上だけ（BS・CS は受信を確かめていないので、確かめられるようになったら考え直す。2026-11-20 に決めた）。
+// 帯域は地上と、BS を受信している台の BS（地上の後に並べる。2026-11-29。CS は入れない）。
 // AppKit・SwiftUI に依存させない。
 
 /// ライブで見る局の鍵（ネットワーク・TS・サービスの組。番組表の局と同じ空間）
@@ -105,14 +105,15 @@ public enum LiveRemoteKeys {
 
 /// 局の並べ方と選び方（純粋な関数。試験する）
 public enum LiveLineup {
-    /// 番組表の局（`channels`）を番組表と同じ順に並べ、ライブの局を突き合わせる
-    public static func stations(channels: [Channel], live: [LiveChannel], showsSubchannels: Bool) -> [LiveStation] {
+    /// 番組表の局（`channels`。1 つの放送の種類）を番組表と同じ順に並べ、ライブの局を突き合わせる
+    public static func stations(channels: [Channel], live: [LiveChannel], showsSubchannels: Bool,
+                                broadcastingType: Int = BroadcastingType.terrestrial) -> [LiveStation] {
         var byKey: [LiveStationKey: LiveChannel] = [:]
         for channel in live {
             guard let key = LiveStationKey(channel), byKey[key] == nil else { continue }
             byKey[key] = channel
         }
-        return GuideLineupModel.lineup(channels, showsSubchannels: showsSubchannels)
+        return GuideLineupModel.lineup(channels, broadcastingType: broadcastingType, showsSubchannels: showsSubchannels)
             .map { LiveStation(channel: $0, live: byKey[LiveStationKey($0)]) }
     }
 
@@ -233,12 +234,18 @@ public enum PlaybackQuality {
 public final class LiveModel {
     /// 番組表の局（nasne のチャンネル一覧。地上。ほかの画面と共通の `ChannelCatalog` のもの）
     public var channels: Loadable<[Channel]> { channelCatalog.channels }
-    /// ライブの局（DLNA の Browse。地上の帯域だけ）
+    /// ライブの局（DLNA の Browse。地上の帯域と、BS を受信している台なら BS の帯域）
     public private(set) var liveChannels: Loadable<[LiveChannel]> = .idle
+    /// `liveChannels` に BS の帯域の局を読んだか（BS を受信していると後から分かったら読み直す）
+    @ObservationIgnored private var liveIncludesBS = false
     /// 局ごとの放送中の番組名（番組表から引く。番組表に無ければライブの item の番組名）
     public private(set) var programs: [LiveStationKey: String] = [:]
 
     private let channelCatalog: ChannelCatalog
+    /// BS の局の一覧（ほかの画面と共通。無ければ地上だけ）
+    private let bsChannelCatalog: ChannelCatalog?
+    /// BS の局を並べるか（BS を受信していると分かった台だけ）
+    private let bsAvailable: @MainActor () -> Bool
     private let catalog: any LiveCatalogService
     private let programGuide: EPGStore?
     private let defaults: UserDefaults
@@ -249,9 +256,12 @@ public final class LiveModel {
     private static let logger = Logger(subsystem: AppLog.subsystem, category: "live")
 
     /// `nasneKey` は登録した台の鍵（`RegisteredNasne.storageKey`。前に見た局を台ごとに覚える）
-    public init(channels: ChannelCatalog, catalog: any LiveCatalogService, programGuide: EPGStore?, nasneKey: String,
+    public init(channels: ChannelCatalog, bsChannels: ChannelCatalog? = nil, bsAvailable: @escaping @MainActor () -> Bool = { false },
+                catalog: any LiveCatalogService, programGuide: EPGStore?, nasneKey: String,
                 defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = Date.init) {
         channelCatalog = channels
+        bsChannelCatalog = bsChannels
+        self.bsAvailable = bsAvailable
         self.catalog = catalog
         self.programGuide = programGuide
         self.defaults = defaults
@@ -265,10 +275,22 @@ public final class LiveModel {
         set { defaults.set(newValue?.storageValue, forKey: lastStationKey) }
     }
 
-    /// 並べる局（番組表と同じ順）
+    /// 並べる局（番組表と同じ順。地上の後に、BS を受信している台なら BS）
     public func stations(showsSubchannels: Bool) -> [LiveStation] {
-        guard let channels = channels.value else { return [] }
-        return LiveLineup.stations(channels: channels, live: liveChannels.value ?? [], showsSubchannels: showsSubchannels)
+        bands.flatMap { stations(showsSubchannels: showsSubchannels, broadcastingType: $0) }
+    }
+
+    /// 1 つの放送の種類の局（↑↓ はこの中だけで動く）
+    public func stations(showsSubchannels: Bool, broadcastingType: Int) -> [LiveStation] {
+        let catalog = broadcastingType == BroadcastingType.bs ? bsChannelCatalog : channelCatalog
+        guard bands.contains(broadcastingType), let channels = catalog?.channels.value else { return [] }
+        return LiveLineup.stations(channels: channels, live: liveChannels.value ?? [], showsSubchannels: showsSubchannels,
+                                   broadcastingType: broadcastingType)
+    }
+
+    /// 並べる放送の種類
+    private var bands: [Int] {
+        bsChannelCatalog != nil && bsAvailable() ? [BroadcastingType.terrestrial, BroadcastingType.bs] : [BroadcastingType.terrestrial]
     }
 
     /// 鍵の局（サブチャンネルも含めて探す）
@@ -290,12 +312,16 @@ public final class LiveModel {
             await loading.value
             return
         }
-        let needsChannels = channels.value == nil || reload
-        let needsLive = liveChannels.value == nil || reload
+        let includesBS = bands.contains(BroadcastingType.bs)
+        let needsChannels = channels.value == nil || reload || (includesBS && bsChannelCatalog?.channels.value == nil)
+        let needsLive = liveChannels.value == nil || reload || (includesBS && !liveIncludesBS)
         guard needsChannels || needsLive else { return }
         let task = Task { [weak self] in
             guard let self else { return }
-            if needsChannels { await self.channelCatalog.load(reload: true) }
+            if needsChannels {
+                await self.channelCatalog.load(reload: true)
+                if includesBS { await self.bsChannelCatalog?.load(reload: reload) }
+            }
             if needsLive { await self.loadLiveChannels() }
             await self.refreshPrograms()
         }
@@ -304,11 +330,23 @@ public final class LiveModel {
         loading = nil
     }
 
+    /// ライブの局を読む。BS の帯域が読めなくても、地上の局は出す
     private func loadLiveChannels() async {
         if liveChannels.value == nil { liveChannels = .loading }
+        let includesBS = bands.contains(BroadcastingType.bs)
         do {
-            let live = try await catalog.channels(broadcastingType: BroadcastingType.terrestrial)
+            var live = try await catalog.channels(broadcastingType: BroadcastingType.terrestrial)
+            if includesBS {
+                do {
+                    let bs = try await catalog.channels(broadcastingType: BroadcastingType.bs)
+                    live += bs
+                    Self.logger.info("ライブの局（BS）: \(bs.count, privacy: .public) 件")
+                } catch {
+                    Self.logger.error("ライブの局（BS）を読めない: \(NasneDiagnostics.summary(error), privacy: .public)")
+                }
+            }
             liveChannels = .loaded(live)
+            liveIncludesBS = includesBS
             Self.logger.info("ライブの局: \(live.count, privacy: .public) 件")
         } catch {
             Self.logger.error("ライブの局を読めない: \(NasneDiagnostics.summary(error), privacy: .public)")

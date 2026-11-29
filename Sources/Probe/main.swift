@@ -55,6 +55,7 @@ let subcommands: [(name: String, summary: String)] = [
     ("repeat-schedule", "★書き込み：試しの予約に繰り返しの値を入れる（変更か作り直し）。応答と一覧の変化を見る（--send が無ければ送らない。合意を取ってから）"),
     ("resume-position", "★書き込み：試しの録画の再開位置を 1 回書き、応答と一覧の変化を見る（--send が無ければ送らない。合意を取ってから）"),
     ("fake-nasne", "偽の nasne を待ち受け、単体試験の素材を返す（複数台の nasne の確かめ用。2 台目として登録する。nasne に何も送らない）"),
+    ("satellite", "BS・CS を受信しているかを読み取りだけで見る（帯域ごとの版数表と局の一覧。--epg で BS の 1 局だけ EPGGet）"),
     ("p6", "1.1.0 の機能の下調べ：局のロゴ（地上・BS・CS）・Browse の順・BrowseMetadata・保存した res と今の res・チャプターを読み取りだけで測る"),
     ("extras", "pydtcpip が使う読み取りの口（\(ExtrasEndpoints.remoteAPIPort) の titleListGet・チャプター、"
         + "\(ExtrasEndpoints.webAPIPort) のサムネイル）が通るかを見る（GET だけ）"),
@@ -500,6 +501,7 @@ do {
     case "protect-title": try await ProtectTitleCommand.run()
     case "resume-position": try await ResumePositionCommand.run()
     case "repeat-schedule": try await RepeatScheduleCommand.run()
+    case "satellite": try await SatelliteCommand.run()
     case "p6": try await Phase6Command.run()
     case "fake-nasne": try await FakeNasneCommand.run()
     default: printUsage(); exit(64)

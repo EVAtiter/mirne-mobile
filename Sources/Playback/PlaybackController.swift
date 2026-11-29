@@ -53,6 +53,8 @@ public final class PlaybackController: PlaybackService {
     @ObservationIgnored private var preferredAudio: AudioTrack?
     /// いまの受信を始めた時刻（始まるまでの時間をログに出す）
     @ObservationIgnored private var startedAt: ContinuousClock.Instant?
+    /// 再生系が始める時刻を決めてから（時計を止めたまま）先読みを溜め始めた時刻（溜めた時間をログに出す）
+    @ObservationIgnored private var bufferingSince: ContinuousClock.Instant?
     /// 最後に頼んだ始める位置（秒）。始める前にスリープしたら、ここを止めた位置にする
     @ObservationIgnored private var requestedSeconds: Double = 0
     /// 張り直した後、始まったら一時停止に戻す（一時停止中に音声を切り替えたとき）
@@ -408,8 +410,10 @@ public final class PlaybackController: PlaybackService {
         if !state.isStarting { state = .starting(.credentials) }
         // 選んだ音声は、再生系を空にした後（stop で既定に戻る）、受信を始める前に伝える
         if let preferredAudio { engine.selectAudio(preferredAudio) }
-        // ライブは時計を止めたまま始め、先読みが溜まってから動かす（`liveStartAhead`）。再生系を空にすると一時停止の印も戻るので、その後に立てる
-        if kind == .live { engine.pause() }
+        // 時計を止めたまま始め、先読みが溜まってから動かす（ライブは `liveStartAhead`、録画は `recordingStartAhead`）。
+        // 再生系を空にすると一時停止の印も戻るので、その後に立てる
+        engine.pause()
+        bufferingSince = nil
         // 同じ録画の張り直しなら、前の受信の HEAD と交換鍵を使い回す（違う録画・画質・ライブなら捨てる）
         let reusing = PlaybackAuthentication.reusable(authentication, for: url, kind: kind)
         if reusing == nil { authentication = nil }
@@ -421,7 +425,7 @@ public final class PlaybackController: PlaybackService {
         session.run()
         monitor = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: PlaybackTimingPolicy.monitorInterval)
+                try? await Task.sleep(for: self?.monitorInterval ?? PlaybackTimingPolicy.monitorInterval)
                 self?.watch()
             }
         }
@@ -498,16 +502,29 @@ public final class PlaybackController: PlaybackService {
         }
     }
 
+    /// 状態を見に行く間隔。始めている途中は、先読みが溜まったらすぐ時計を動かせるよう短くする
+    private var monitorInterval: Duration {
+        state.isStarting ? PlaybackTimingPolicy.startingMonitorInterval : PlaybackTimingPolicy.monitorInterval
+    }
+
     /// 始まったか・詰まったか・戻ったかを見る
     private func watch() {
         guard let session else { return }
         if state.isStarting, engine.startPTS != nil {
-            // ライブは先読みが溜まるまで時計を止めたまま（溜まるまでは下の「黙っている」の見張りだけ続ける）
-            let buffering = kind == .live && engine.isPaused && (engine.bufferedAhead ?? 0) < PlaybackTimingPolicy.liveStartAhead
+            // 先読みが溜まるまで時計を止めたまま（溜まるまでは下の「黙っている」の見張りだけ続ける）。
+            // 録画を読み終えていれば、それ以上は溜まらないので待たない
+            if bufferingSince == nil { bufferingSince = .now }
+            let buffering = engine.isPaused && !session.isFinished
+                && (engine.bufferedAhead ?? 0) < PlaybackTimingPolicy.startAhead(for: kind)
             if !buffering {
-                if kind == .live, engine.isPaused {
+                let ahead = Self.seconds(Double(engine.bufferedAhead ?? 0) / 90_000)
+                let waited = bufferingSince.map { "\($0.elapsedMilliseconds) ms" } ?? "-"
+                if pauseWhenStarted {
+                    // 始まったら止める予定なら、時計は動かさずに下の pause へ
+                    log("先読みが \(ahead) 溜まった（溜めた \(waited)）")
+                } else if engine.isPaused {
                     engine.resume()
-                    log("ライブ：先読みが \(Self.seconds(Double(engine.bufferedAhead ?? 0) / 90_000)) 溜まったので時計を動かす")
+                    log("先読みが \(ahead) 溜まったので時計を動かす（溜めた \(waited)）")
                 }
                 state = .playing
                 hasStarted = true

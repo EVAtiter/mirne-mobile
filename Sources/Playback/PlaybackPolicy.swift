@@ -46,6 +46,21 @@ public enum PlaybackTimingPolicy {
     /// （2026-11-20 実機。待つ間に 1.5 秒溜まり、その後は出なかった）。始める前に、待ちから戻るときと同じだけ溜める。
     /// 値は `resumeAbove` と同じだが、ライブの始めの遅れとして別に変えられるように分けておく
     static let liveStartAhead: Int64 = 135_000
+    /// 録画を始めるとき（シーク・画質や音声の切り替えの張り直しも）、時計を動かす前に溜める先読み（90 kHz。1.5 秒）。
+    /// 再生系は音声が 0.2 秒先まで届いたら始めるが、SIE 製の nasne は始めた直後に届くのが一度途切れ、
+    /// 始めて約 0.25 秒で「先読みが尽きたので待つ」になり約 0.23 秒止まっていた（2026-11-25 の診断。7 回の開始のうち 6 回。Buffalo 製は出ない）。
+    /// 黒い画面の待ちが少し延びる代わりに、映ってからは止めない。値はライブと同じだが、録画の始めの遅れとして別に変えられるように分けておく
+    static let recordingStartAhead: Int64 = 135_000
+    /// 始めている途中に状態を見に行く間隔（先読みが溜まってから時計を動かすまでの遅れの上限。`monitorInterval` の 200 ms だと始まりが最大でそれだけ延びる）
+    static let startingMonitorInterval: Duration = .milliseconds(20)
+
+    /// 時計を動かす前に溜める先読み
+    static func startAhead(for kind: PlaybackKind) -> Int64 {
+        switch kind {
+        case .live: liveStartAhead
+        case .recording: recordingStartAhead
+        }
+    }
     /// 一時停止がこれより長かったら、戻すときにいまの位置から時間指定で張り直す。
     /// nasne は止まった受信を 90〜120 秒で切る（2026-11-18 実測）ので、その手前にする
     public static let reconnectAfterPause: Duration = .seconds(80)

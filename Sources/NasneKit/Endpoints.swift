@@ -355,12 +355,12 @@ public struct DLNATable: Sendable {
     /// 写真の縮小版の res の URL の `cnv` の値（一覧のサムネイルに使う小さいもの。約 3.5 KB）
     public let mediaThumbnailConversion: String
 
-    /// 最初に確かめた表（地上の帯域は SIE 製・Buffalo 製とも `DTTB`）
+    /// 最初に確かめた表（地上の帯域は SIE 製・Buffalo 製とも `DTTB`。BS の帯域は `BS`〔Buffalo 製は 2026-11-18 の Browse で、SIE 製は torne mobile HB §39〕）
     static let base = DLNATable(
         allRecordingsContainer: "0/video/all",
         recordingItemSeparator: "/pvr?id=",
         liveTunerContainer: "0/video/LiveTuner",
-        liveBandSuffixes: [BroadcastingType.terrestrial: "DTTB"],
+        liveBandSuffixes: [BroadcastingType.terrestrial: "DTTB", BroadcastingType.bs: "BS"],
         mediaFolderContainers: [.video: "0/video/folder", .music: "0/music/folder", .photo: "0/photo/folder"],
         mediaThumbnailConversion: "JPEG_TN")
 }

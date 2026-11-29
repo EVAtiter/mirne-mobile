@@ -80,14 +80,23 @@ public enum ProgramGuideFiles {
         return name.isEmpty || name.allSatisfy({ $0 == "." }) ? "_" : name
     }
 
-    /// 版数表の控え（番組表の隣）
-    public static func versionURL(storeURL: URL) -> URL {
-        storeURL.deletingLastPathComponent().appendingPathComponent("epg.version")
+    /// 版数表の控え（番組表の隣。地上は `epg.version`、BS は `epg.bs.version`。番組表のファイルは同じ）
+    public static func versionURL(storeURL: URL, broadcastingType: Int = BroadcastingType.terrestrial) -> URL {
+        let name = broadcastingType == BroadcastingType.terrestrial ? "epg.version" : "epg.\(bandFileTag(broadcastingType)).version"
+        return storeURL.deletingLastPathComponent().appendingPathComponent(name)
     }
+
+    /// 控えのファイルの名前に入れる放送の種類
+    static func bandFileTag(_ broadcastingType: Int) -> String {
+        broadcastingType == BroadcastingType.bs ? "bs" : "type\(broadcastingType)"
+    }
+
+    /// 番組表を取り直す放送の種類（控えのファイルを消すときに数える）
+    static let guideBands = [BroadcastingType.terrestrial, BroadcastingType.bs]
 
     /// 本体・隣のファイル・版数表の控えのパス
     static func paths(storeURL: URL) -> [String] {
-        SQLiteFiles.paths(of: storeURL) + [versionURL(storeURL: storeURL).path]
+        SQLiteFiles.paths(of: storeURL) + guideBands.map { versionURL(storeURL: storeURL, broadcastingType: $0).path }
     }
 
     /// 1.6 までの番組表があり、台の番組表がまだ無ければ、台のフォルダーへ移す（取り直さずに済む）。
@@ -155,8 +164,13 @@ public final class ProgramGuideModel {
     public private(set) var state = ProgramGuideRefreshState.idle
     /// 番組表に書き込んだ回数（画面はこれが変わったら読み直す）
     public private(set) var revision = 0
-    /// 番組表（画面はここから番組を読む）
+    /// 番組表（画面はここから番組を読む。地上と BS で同じファイル）
     public let store: EPGStore
+    /// 放送の種類（地上・BS）
+    public let broadcastingType: Int
+    /// この nasne がこの放送の種類の番組表を受信しているか（衛星だけ。版数表の版数が全部 0xFF なら受信していない）。
+    /// 版数表を読むまでは nil。地上はいつも true
+    public private(set) var receivesBroadcast: Bool?
     #if DEBUG
     /// 最後に EPGGet を送って番組表を書き換えた取り直し（非機能要件の計測。画面が表を出すまでの時間を測る起点。開発用のビルドだけ）
     @ObservationIgnored public private(set) var lastChangedFetch: ProgramGuideChangedFetch?
@@ -167,17 +181,28 @@ public final class ProgramGuideModel {
     /// 集約ステータスの見回り（つながっていない間は取り直さない。無ければいつでも取り直す）
     private let link: LiveStatusMonitor?
     private let now: @Sendable () -> Date
+    /// 衛星の版数表を絞る局（局の一覧のテレビのサービス）。読めなければ nil（取り直しを失敗にする）
+    private let televisionServices: (@MainActor () async -> Set<EPGStore.ServiceKey>?)?
     @ObservationIgnored private var running: Task<Void, Never>?
     private static let logger = Logger(subsystem: AppLog.subsystem, category: "epg")
 
+    /// `televisionServices` は衛星のときに要る（版数表を局の一覧のテレビのサービスに絞る）
     public init(service: any ProgramGuideService, store: EPGStore, versions: any ProgramGuideVersionStore,
-                link: LiveStatusMonitor? = nil, now: @escaping @Sendable () -> Date = Date.init) {
+                link: LiveStatusMonitor? = nil, broadcastingType: Int = BroadcastingType.terrestrial,
+                televisionServices: (@MainActor () async -> Set<EPGStore.ServiceKey>?)? = nil,
+                now: @escaping @Sendable () -> Date = Date.init) {
         self.service = service
         self.store = store
         self.versions = versions
         self.link = link
+        self.broadcastingType = broadcastingType
+        self.televisionServices = televisionServices
+        receivesBroadcast = broadcastingType == BroadcastingType.terrestrial ? true : nil
         self.now = now
     }
+
+    /// 衛星か（受信しているかを版数表で見る・局の一覧で絞る・他 TS の番組表も入れる）
+    private var isSatellite: Bool { broadcastingType != BroadcastingType.terrestrial }
 
     /// 取り直す。版数表が前と同じで、番組表に番組があれば EPGGet を送らない。
     /// 取り直している間にもう一度呼ばれたら、同じ取り直しが終わるのを待つ（二重に送らない）
@@ -220,17 +245,34 @@ public final class ProgramGuideModel {
         let previous = state
         if !quietly { state = .checking }
         do {
-            let table = try await service.versionTable()
+            var table = try await service.versionTable(broadcastingType: broadcastingType)
+            if isSatellite {
+                let receives = EPGFormat.hasReceivedVersions(inVersionTable: table)
+                receivesBroadcast = receives
+                guard receives else {
+                    if !quietly { state = .updated(at: now(), changed: false) }
+                    Self.logger.info("番組表（種類 \(self.broadcastingType, privacy: .public)）: 版数表に版数が無い（受信していない）ので取らない")
+                    return
+                }
+                guard let keys = await televisionServices?() else {
+                    throw NasneError.parse("epg", "局の一覧が読めないので、衛星の版数表を絞れない")
+                }
+                table = EPGFormat.versionTable(table, keeping: keys)
+            }
             let digest = Self.digest(table)
-            let stored = store.storedServices().count
+            // 版数表の局のうち、番組表を持っている局の数（地上と BS は同じファイルなので、この版数表の局で数える）
+            let tableServices = Set(EPGFormat.services(inVersionTable: table).map(\.key))
+            let stored = store.storedServices().filter {
+                tableServices.contains(EPGStore.ServiceKey(networkID: $0.networkID, transportStreamID: $0.transportStreamID, serviceID: $0.serviceID))
+            }.count
             if digest == versions.load(), stored > 0 {
                 if !quietly { state = .updated(at: now(), changed: false) }
                 Self.logger.info("番組表: 版数表が前と同じなので取り直さない（\(table.count, privacy: .public) バイト・保存したサービス \(stored, privacy: .public) 件）")
                 return
             }
             if !quietly { state = .fetching }
-            let result = try await service.fetch(versionTable: table)
-            store.save(result.sections, receivedAt: now())
+            let result = try await service.fetch(versionTable: table, broadcastingType: broadcastingType)
+            store.save(result.sections, receivedAt: now(), includesOtherTransportStreams: isSatellite)
             await store.flushed()
             try versions.save(digest)
             revision += 1

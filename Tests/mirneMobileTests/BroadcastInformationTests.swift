@@ -57,7 +57,14 @@ enum SISample {
         var title: [UInt8]?
         /// コンテント記述子の本体（2 バイトずつ）。nil なら付けない
         var content: [UInt8]? = nil
+        /// 拡張形式イベント記述子の項目（名前と中身。ARIB の符号）。空なら付けない
+        var extendedItems: [(label: [UInt8], value: [UInt8])] = []
+        /// 分かれた拡張形式イベント記述子（1 つが 1 つの記述子。descriptor_number は並びの順）。`extendedItems` の後ろに付ける
+        var extendedDescriptors: [[(label: [UInt8], value: [UInt8])]] = []
     }
+
+    /// 「番組名」（拡張形式イベント記述子の項目の名前）
+    static let extendedTitleLabel: [UInt8] = [0x48, 0x56, 0x41, 0x48, 0x4C, 0x3E]
 
     /// EIT のセクション
     static func eit(tableID: UInt8, serviceID: UInt16, version: UInt8, sectionNumber: UInt8, events: [Event]) -> [UInt8] {
@@ -73,6 +80,13 @@ enum SISample {
             }
             if let content = event.content {
                 descriptors += [0x54, UInt8(content.count)] + content
+            }
+            let extended = (event.extendedItems.isEmpty ? [] : [event.extendedItems]) + event.extendedDescriptors
+            for (number, entries) in extended.enumerated() {
+                // 拡張形式イベント記述子：番号・最後の番号・言語「jpn」・項目の並び・本文（空）
+                let items = entries.flatMap { [UInt8($0.label.count)] + $0.label + [UInt8($0.value.count)] + $0.value }
+                let content: [UInt8] = [UInt8(number << 4 | (extended.count - 1)), 0x6A, 0x70, 0x6E, UInt8(items.count)] + items + [0]
+                descriptors += [0x4E, UInt8(content.count)] + content
             }
             func bcd(_ value: Int) -> UInt8 { UInt8((value / 10) << 4 | value % 10) }
             body += [UInt8(event.eventID >> 8), UInt8(event.eventID & 0xFF)] + event.start

@@ -13,6 +13,8 @@ private final class CountingGuide: ProgramGuideService, Sendable {
         var fetchCalls = 0
         var fails = false
         var fetchDelay: Duration = .zero
+        /// 最後に EPGGet を頼んだ版数表と放送の種類
+        var lastFetch: (table: Data, broadcastingType: Int)?
     }
     private let state = Mutex(State())
 
@@ -21,6 +23,8 @@ private final class CountingGuide: ProgramGuideService, Sendable {
     func changeTable() { state.withLock { $0.table = SyntheticEPG.versionTable([SyntheticEPG.service, SyntheticEPG.otherService]) } }
     func setFails(_ fails: Bool) { state.withLock { $0.fails = fails } }
     func setFetchDelay(_ delay: Duration) { state.withLock { $0.fetchDelay = delay } }
+    func setTable(_ table: Data) { state.withLock { $0.table = table } }
+    var lastFetch: (table: Data, broadcastingType: Int)? { state.withLock { $0.lastFetch } }
 
     func versionTable(broadcastingType: Int) async throws -> Data {
         let (table, fails) = state.withLock { state -> (Data, Bool) in
@@ -31,9 +35,10 @@ private final class CountingGuide: ProgramGuideService, Sendable {
         return table
     }
 
-    func fetch(versionTable: Data) async throws -> EPGFetchResult {
+    func fetch(versionTable: Data, broadcastingType: Int) async throws -> EPGFetchResult {
         let delay = state.withLock { state -> Duration in
             state.fetchCalls += 1
+            state.lastFetch = (versionTable, broadcastingType)
             return state.fetchDelay
         }
         if delay > .zero { try? await Task.sleep(for: delay) }
@@ -65,6 +70,55 @@ private let programDay = Date(timeIntervalSince1970: 1_794_790_500)
 @MainActor
 @Suite("番組表の取り直し")
 struct ProgramGuideModelTests {
+    /// BS の番組表のモデル（局の一覧のテレビのサービスは `keys`。nil なら読めない）
+    private func satelliteModel(_ guide: CountingGuide, url: URL, keys: Set<EPGStore.ServiceKey>?) throws -> ProgramGuideModel {
+        ProgramGuideModel(service: guide, store: try EPGStore(fileURL: url), versions: MemoryProgramGuideVersionStore(),
+                          broadcastingType: BroadcastingType.bs, televisionServices: { keys }, now: { programDay })
+    }
+
+    @Test("BS：版数が全部 0xFF（受信していない）なら EPGGet を送らず、受信していないと覚える。誤りにはしない")
+    func satelliteNotReceived() async throws {
+        let url = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let guide = CountingGuide()
+        let service = SyntheticEPG.service
+        guide.setTable(SyntheticEPG.versionTable(records: [(service.networkID, service.transportStreamID, service.serviceID, 0xC000)], version: 0xFF))
+        let model = try satelliteModel(guide, url: url, keys: [service.key])
+        #expect(model.receivesBroadcast == nil)
+        await model.refresh()
+        #expect(model.receivesBroadcast == false)
+        #expect(guide.fetchCalls == 0)
+        #expect(model.state == .updated(at: programDay, changed: false))
+    }
+
+    @Test("BS：受信していれば、局の一覧のテレビのサービスに絞った版数表で、BS として EPGGet を送る")
+    func satelliteNarrowsVersionTable() async throws {
+        let url = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let guide = CountingGuide()
+        guide.changeTable()   // 2 つのサービス
+        let model = try satelliteModel(guide, url: url, keys: [SyntheticEPG.service.key])
+        await model.refresh()
+        #expect(model.receivesBroadcast == true)
+        #expect(guide.lastFetch?.broadcastingType == BroadcastingType.bs)
+        #expect(guide.lastFetch.map { EPGFormat.services(inVersionTable: $0.table).map(\.key) } == [SyntheticEPG.service.key])
+        #expect(model.state == .updated(at: programDay, changed: true))
+    }
+
+    @Test("BS：局の一覧が読めなければ取り直さず、誤りにする（絞らずに送らない）")
+    func satelliteNeedsChannels() async throws {
+        let url = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let guide = CountingGuide()
+        let model = try satelliteModel(guide, url: url, keys: nil)
+        await model.refresh()
+        #expect(guide.fetchCalls == 0)
+        guard case .failed = model.state else {
+            Issue.record("誤りになっていない: \(model.state)")
+            return
+        }
+    }
+
     @Test("初めは取り、版数表が同じなら EPGGet を送らず、変わったら取り直す")
     func skipsWhenVersionTableIsUnchanged() async throws {
         let url = temporaryStoreURL()

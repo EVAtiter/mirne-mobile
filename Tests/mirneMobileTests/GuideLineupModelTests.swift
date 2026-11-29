@@ -44,7 +44,7 @@ private final class LogosOnly: ProgramGuideService, Sendable {
         return logos
     }
     func versionTable(broadcastingType: Int) async throws -> Data { throw NasneError.validation("test", "使わない") }
-    func fetch(versionTable: Data) async throws -> EPGFetchResult { throw NasneError.validation("test", "使わない") }
+    func fetch(versionTable: Data, broadcastingType: Int) async throws -> EPGFetchResult { throw NasneError.validation("test", "使わない") }
 }
 
 private func channel(_ serviceID: Int, tsid: Int, type: Int = Channel.televisionServiceType, key: Int?) -> Channel {
@@ -84,6 +84,42 @@ struct GuideLineupModelTests {
         model.showsSubchannels = false
         #expect(model.lineup.map(\.serviceID) == [0x4010, 0x4030, 0x4011, 0x4020])
         #expect(sample.first { $0.serviceID == 0x4012 }?.remoteControlKey == nil)   // 0 はキー無し
+    }
+
+    /// BS の局（ネットワーク 4。チャンネル番号は serviceID と同じ。番号の並びを確かめるため、一覧の順はばらばらにする）
+    private func bsChannel(_ serviceID: Int, tsid: Int, type: Int = Channel.televisionServiceType) -> Channel {
+        Channel(broadcastingType: BroadcastingType.bs, networkID: 4, transportStreamID: tsid, serviceID: serviceID, serviceType: type,
+                channelNumber: serviceID, serviceName: "テスト局\(serviceID)")
+    }
+
+    @Test("BS：テレビのサービスをチャンネル番号の順に並べ、補助のサービスの一覧に入るものは既定で隠す（同じ TS の独立の局は隠さない）")
+    func bsLineup() async {
+        let bs = [bsChannel(191, tsid: 2), bsChannel(102, tsid: 1), bsChannel(101, tsid: 1), bsChannel(192, tsid: 2),
+                  bsChannel(141, tsid: 3), bsChannel(142, tsid: 3), bsChannel(700, tsid: 4, type: 0xC0)]
+        let model = GuideLineupModel(channels: ChannelCatalog(deviceInfo: ChannelsOnly(channels: sample)),
+                                     bsChannels: ChannelCatalog(deviceInfo: ChannelsOnly(channels: bs), broadcastingType: BroadcastingType.bs))
+        model.broadcastingType = BroadcastingType.bs
+        await model.load()
+        #expect(model.lineup.map(\.serviceID) == [101, 141, 191, 192])
+        model.showsSubchannels = true
+        #expect(model.lineup.map(\.serviceID) == [101, 102, 141, 142, 191, 192])
+        model.broadcastingType = BroadcastingType.terrestrial
+        await model.load()
+        #expect(model.lineup.map(\.serviceID) == [0x4010, 0x4030, 0x4031, 0x4011, 0x4012, 0x4013, 0x4020])
+    }
+
+    @Test("BS の局の一覧が無ければ、BS を選んでも地上を並べる")
+    func bsWithoutCatalogFallsBack() async {
+        let model = GuideLineupModel(channels: ChannelCatalog(deviceInfo: ChannelsOnly(channels: sample)))
+        model.broadcastingType = BroadcastingType.bs
+        await model.load()
+        #expect(model.lineup.map(\.serviceID) == [0x4010, 0x4030, 0x4011, 0x4020])
+    }
+
+    @Test("番組表で BS を選べるのは、BS を受信していると分かったときだけ")
+    func availableBands() {
+        #expect(GuideBands.available(bsReceives: false) == [BroadcastingType.terrestrial])
+        #expect(GuideBands.available(bsReceives: true) == [BroadcastingType.terrestrial, BroadcastingType.bs])
     }
 
     @Test("読めなければ失敗を出し、もう一度読める")

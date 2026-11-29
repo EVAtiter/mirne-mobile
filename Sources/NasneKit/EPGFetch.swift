@@ -17,6 +17,8 @@ public enum EPGFormat {
     static let versionTableRecordHeaderSize = 8
     /// 版数のブロック 1 つの長さ（`[u32 LE = 日数 8]` + 版数の並び）
     static let versionTableBlockSize = 68
+    /// 版数のブロックの頭の日数（u32 LE）の長さ。残りが版数の並び
+    static let versionTableBlockDaysSize = 4
     /// flags の「基本（table_id 0x50・0x51）の版数がある」ビット。あればレコードに版数のブロックが 1 つ付く
     static let versionTableBasicFlag: UInt16 = 0x8000
     /// flags の「拡張（0x58・0x59）の版数がある」ビット。あればさらにブロックが 1 つ付く
@@ -57,28 +59,67 @@ public enum EPGFormat {
     /// 前は 144 バイト固定で読み、0xC000 でないレコードで打ち切っていたので、途中の 0x0000 のレコードの後ろの局（番組表が取れないと見えていた
     /// 地上の 7 局。リモコンキーのある 3 局を含む）を読んでいなかった。知らない flags に当たったら、それより後ろは読まない
     public static func services(inVersionTable table: Data) -> [EPGServiceRef] {
-        let bytes = [UInt8](table)
+        versionRecords([UInt8](table)).compactMap(\.service)
+    }
+
+    /// 版数表のレコード（頭の 8 バイトと版数のブロック）を順に読む。長さは flags で決め、知らない flags に当たったらそこで止める
+    /// （`services(inVersionTable:)` と同じ歩き方）
+    static func versionRecords(_ bytes: [UInt8]) -> [(range: Range<Int>, service: EPGServiceRef?)] {
         guard bytes.count >= versionTableHeaderSize else { return [] }
         // 件数が 0 なら（形の分からない表）末尾まで読む
         let count = Int(u16(bytes, versionTableCountOffset))
-        var services: [EPGServiceRef] = []
+        var records: [(Range<Int>, EPGServiceRef?)] = []
         var offset = versionTableHeaderSize
-        var read = 0
-        while offset + versionTableRecordHeaderSize <= bytes.count, count == 0 || read < count {
+        while offset + versionTableRecordHeaderSize <= bytes.count, count == 0 || records.count < count {
             let flags = u16(bytes, offset + 6)
             guard flags & ~(versionTableBasicFlag | versionTableExtendedFlag) == 0 else { break }
             let hasBasic = flags & versionTableBasicFlag != 0
             let hasExtended = flags & versionTableExtendedFlag != 0
             let length = versionTableRecordHeaderSize + versionTableBlockSize * ((hasBasic ? 1 : 0) + (hasExtended ? 1 : 0))
             guard offset + length <= bytes.count else { break }
-            if hasBasic || hasExtended {
-                services.append(EPGServiceRef(networkID: Int(u16(bytes, offset)), transportStreamID: Int(u16(bytes, offset + 2)),
-                                              serviceID: Int(u16(bytes, offset + 4)), hasBasic: hasBasic, hasExtended: hasExtended))
-            }
+            let service = hasBasic || hasExtended
+                ? EPGServiceRef(networkID: Int(u16(bytes, offset)), transportStreamID: Int(u16(bytes, offset + 2)),
+                                serviceID: Int(u16(bytes, offset + 4)), hasBasic: hasBasic, hasExtended: hasExtended)
+                : nil
+            records.append((offset..<(offset + length), service))
             offset += length
-            read += 1
         }
-        return services
+        return records
+    }
+
+    /// 版数表に、番組表が一度でも溜まった印があるか（版数のブロックの版数の並びに 0xFF でないバイトがあるか）。
+    /// 衛星を受信していない nasne の BS の版数表は、版数が全部 0xFF になる（torne mobile HB §42.1。こちらの Buffalo 製でも 2026-11-29 に確かめた）
+    public static func hasReceivedVersions(inVersionTable table: Data) -> Bool {
+        let bytes = [UInt8](table)
+        for record in versionRecords(bytes) where record.service != nil {
+            var block = record.range.lowerBound + versionTableRecordHeaderSize
+            while block + versionTableBlockSize <= record.range.upperBound {
+                if bytes[(block + versionTableBlockDaysSize)..<(block + versionTableBlockSize)].contains(where: { $0 != 0xFF }) {
+                    return true
+                }
+                block += versionTableBlockSize
+            }
+        }
+        return false
+    }
+
+    /// 版数表から、`keeping` に入っているサービスのレコードだけを残した表を作る（同じサービスの 2 つ目からは捨てる）。
+    /// 衛星の版数表は、データ放送・ラジオなど番組表の無いサービスも並べるので、局の一覧のテレビのサービスに絞って EPGGet を送る
+    /// （torne mobile HB の `parseSatelliteEpgVersionServices` と同じ絞り方）
+    public static func versionTable(_ table: Data, keeping: Set<EPGStore.ServiceKey>) -> Data {
+        let bytes = [UInt8](table)
+        guard bytes.count >= versionTableHeaderSize else { return table }
+        var kept: [UInt8] = []
+        var seen: Set<EPGStore.ServiceKey> = []
+        var count = 0
+        for record in versionRecords(bytes) {
+            guard let service = record.service, keeping.contains(service.key), seen.insert(service.key).inserted else { continue }
+            kept += bytes[record.range]
+            count += 1
+        }
+        var header = Array(bytes[0..<versionTableHeaderSize])
+        put16(&header, versionTableCountOffset, UInt16(count))
+        return Data(header + kept)
     }
 
     /// EPGGet の本文を組む。両方のビットマップを全部立てると、nasne が持っている全セクションが 1 回で返る。
@@ -121,7 +162,7 @@ public enum EPGFormat {
     /// 平文の中の EIT セクションを順に読む。
     /// 平文は「4 バイトの接頭辞 + セクションの連結」（plan.md §24.1）。セクションに見えない位置は 1 バイトずつ飛ばし、
     /// CRC が合うものだけを採る（CRC があるので、イベントの中に偶然現れた形を取り違えない）
-    public static func sections(inPlaintext plain: [UInt8]) -> (sections: [EITSection], skippedBytes: Int) {
+    public static func sections(inPlaintext plain: [UInt8], titleFromExtendedItem: Bool = false) -> (sections: [EITSection], skippedBytes: Int) {
         var sections: [EITSection] = []
         var skipped = 0
         var offset = 0
@@ -130,7 +171,7 @@ public enum EPGFormat {
             let length = (Int(plain[offset + 1] & 0x0F) << 8 | Int(plain[offset + 2])) + sectionPrefixSize
             if SITables.eitTableIDs.contains(tableID), length >= eitHeaderSize + crcSize, offset + length <= plain.count {
                 let section = Array(plain[offset..<(offset + length)])
-                if PSI.crcIsValid(section), let parsed = SITables.parseEIT(section) {
+                if PSI.crcIsValid(section), let parsed = SITables.parseEIT(section, titleFromExtendedItem: titleFromExtendedItem) {
                     sections.append(parsed)
                     offset += length
                     continue
@@ -182,6 +223,11 @@ public struct EPGServiceRef: Sendable, Equatable, Hashable {
     public var hasBasic: Bool
     /// 版数表に拡張（0x58・0x59）の版数があるか（flags 0x4000）
     public var hasExtended: Bool
+
+    /// 番組表の保存の鍵（ネットワーク・TS・サービス）
+    public var key: EPGStore.ServiceKey {
+        EPGStore.ServiceKey(networkID: networkID, transportStreamID: transportStreamID, serviceID: serviceID)
+    }
 
     public init(networkID: Int, transportStreamID: Int, serviceID: Int, hasBasic: Bool = true, hasExtended: Bool = true) {
         self.networkID = networkID
@@ -310,7 +356,7 @@ public struct WebAPIProgramGuideService: Sendable {
     }
 
     /// 読んだ版数表のサービスで EPGGet を 1 回送り、EIT のセクションにする
-    public func fetch(versionTable: Data) async throws -> EPGFetchResult {
+    public func fetch(versionTable: Data, broadcastingType: Int) async throws -> EPGFetchResult {
         let services = EPGFormat.services(inVersionTable: versionTable)
         guard !services.isEmpty else {
             throw NasneError.parse("webapi:\(endpoints.epgVersionInfoGet.path)", "版数表にサービスが無い")
@@ -318,15 +364,12 @@ public struct WebAPIProgramGuideService: Sendable {
         let response = try await authenticated.postBinary(endpoints.epgGet,
                                                           body: EPGFormat.requestBody(services: services))
         let plaintext = try EPGFormat.plaintext(ofResponse: response)
-        let (sections, skipped) = EPGFormat.sections(inPlaintext: plaintext)
+        let (sections, skipped) = EPGFormat.sections(inPlaintext: plaintext,
+                                                     titleFromExtendedItem: broadcastingType == BroadcastingType.bs)
         return EPGFetchResult(sections: sections, serviceCount: services.count, responseBytes: response.count,
                               plaintextBytes: plaintext.count, skippedBytes: skipped)
     }
 
-    /// 版数表を読んでから EPGGet を送る
-    public func fetch(broadcastingType: Int = BroadcastingType.terrestrial) async throws -> EPGFetchResult {
-        try await fetch(versionTable: versionTable(broadcastingType: broadcastingType))
-    }
 
     /// 局のロゴ（serviceID → PNG）
     public func logos(broadcastingType: Int = BroadcastingType.terrestrial) async throws -> [Int: Data] {

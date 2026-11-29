@@ -158,7 +158,15 @@ private struct ViewerChoiceList: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
-                    if index > 0 { Divider() }
+                    // 節の始まりに見出し（放送の種類など）
+                    if choice.section != nil, index == 0 || choices[index - 1].section != choice.section {
+                        if index > 0 { Divider() }
+                        Text(choice.section ?? "")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, ViewerChoiceLayout.horizontalPadding)
+                            .padding(.top, ViewerChoiceLayout.verticalPadding)
+                    } else if index > 0 { Divider() }
                     Button {
                         choice.action()
                         dismiss()

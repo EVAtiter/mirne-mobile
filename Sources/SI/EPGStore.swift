@@ -67,9 +67,10 @@ public final class EPGStore: @unchecked Sendable {
         try createSchema()
     }
 
-    /// EIT[schedule] のセクションを保存する（版が変わるたびに呼ぶ）。終わった番組もここで消す
-    public func save(_ sections: [EITSection], receivedAt: Date) {
-        let schedule = sections.filter(\.isSchedule)
+    /// EIT[schedule] のセクションを保存する（版が変わるたびに呼ぶ）。終わった番組もここで消す。
+    /// `includesOtherTransportStreams` なら他 TS の番組表（0x60〜0x6F）も入れる（BS の番組表。地上は自 TS だけ）
+    public func save(_ sections: [EITSection], receivedAt: Date, includesOtherTransportStreams: Bool = false) {
+        let schedule = sections.filter { $0.isSchedule || (includesOtherTransportStreams && $0.isOtherSchedule) }
         guard !schedule.isEmpty else { return }
         queue.async { [self] in
             do {
@@ -79,8 +80,9 @@ public final class EPGStore: @unchecked Sendable {
                                     [.integer(section.originalNetworkID), .integer(section.transportStreamID), .integer(section.serviceID),
                                      .integer(section.tableID), .integer(section.sectionNumber)], reuse: true)
                         for event in section.events {
+                            // 拡張形式の「番組名」から番組名を取った番組は、基本情報の番組（番組名と概要がある）を上書きしない
                             try database.execute("""
-                                INSERT OR REPLACE INTO events
+                                INSERT OR \(event.titleFromExtendedItem ? "IGNORE" : "REPLACE") INTO events
                                 (network_id, transport_stream_id, service_id, event_id, table_id, section_number, start, duration, title, text, lossless, received, genre)
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                 """,

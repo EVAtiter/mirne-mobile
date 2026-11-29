@@ -330,3 +330,88 @@ struct QualitySwitchTests {
         #expect(heads.first?.url?.query?.contains("quality=mobile") == true)
     }
 }
+
+/// 放送の種類ごとにチャンネル一覧を返す本体情報
+private struct BandChannels: DeviceInfoService {
+    let byBand: [Int: [Channel]]
+    func channels(broadcastingType: Int) async throws -> [Channel] { byBand[broadcastingType] ?? [] }
+    func deviceInfo() async throws -> DeviceInfo { throw NasneError.validation("test", "使わない") }
+    func hddList() async throws -> [HDDEntry] { [] }
+    func hddInfo(id: Int) async throws -> HDDInfo { throw NasneError.validation("test", "使わない") }
+    func liveStatus() async throws -> LiveStatus { throw NasneError.validation("test", "使わない") }
+    func recNgList() async throws -> [RecNgItem] { [] }
+    func titleCounts() async throws -> (count: Int, max: Int) { (0, 0) }
+}
+
+/// 放送の種類ごとにライブの局を返す一覧（頼まれた種類を覚える）
+private final class BandLiveCatalog: LiveCatalogService, Sendable {
+    let byBand: [Int: [LiveChannel]]
+    private let asked = Mutex([Int]())
+    init(byBand: [Int: [LiveChannel]]) { self.byBand = byBand }
+    var bands: [Int] { asked.withLock { $0 } }
+    func bands() async throws -> [LiveBand] { throw NasneError.validation("test", "全部の帯域は読まない") }
+    func channels(broadcastingType: Int) async throws -> [LiveChannel] {
+        asked.withLock { $0.append(broadcastingType) }
+        return byBand[broadcastingType] ?? []
+    }
+}
+
+/// BS の局（ネットワーク 4・チャンネル番号は serviceID と同じ）
+private func bsChannel(_ serviceID: Int, tsid: Int) -> Channel {
+    Channel(broadcastingType: BroadcastingType.bs, networkID: 4, transportStreamID: tsid, serviceID: serviceID,
+            serviceType: Channel.televisionServiceType, channelNumber: serviceID, serviceName: "テスト局\(serviceID)", remoteControlKeyID: 1)
+}
+
+@MainActor
+@Suite("ライブの BS の局")
+struct LiveBSTests {
+    private let bs = [bsChannel(141, tsid: 2), bsChannel(101, tsid: 1), bsChannel(102, tsid: 1)]
+
+    private func model(receives: @escaping @MainActor () -> Bool) -> (LiveModel, BandLiveCatalog) {
+        let device = BandChannels(byBand: [BroadcastingType.terrestrial: channels, BroadcastingType.bs: bs])
+        let catalog = BandLiveCatalog(byBand: [BroadcastingType.terrestrial: LiveLineupTests.liveChannels,
+                                               BroadcastingType.bs: bs.map { live($0) }])
+        let name = "LiveBSTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        let model = LiveModel(channels: ChannelCatalog(deviceInfo: device),
+                              bsChannels: ChannelCatalog(deviceInfo: device, broadcastingType: BroadcastingType.bs),
+                              bsAvailable: receives, catalog: catalog, programGuide: nil, nasneKey: "uuid:test-1", defaults: defaults)
+        return (model, catalog)
+    }
+
+    @Test("BS を受信していない台では BS の帯域を読まず、地上だけを並べる")
+    func terrestrialOnlyWithoutBS() async {
+        let (model, catalog) = model(receives: { false })
+        await model.load()
+        #expect(catalog.bands == [BroadcastingType.terrestrial])
+        #expect(model.stations(showsSubchannels: true).allSatisfy { $0.channel.broadcastingType == BroadcastingType.terrestrial })
+        #expect(model.stations(showsSubchannels: true, broadcastingType: BroadcastingType.bs).isEmpty)
+    }
+
+    @Test("BS を受信していると後から分かったら、次に読むとき BS の帯域も読み、地上の後にチャンネル番号の順で並べる（補助のサービスは隠せる）")
+    func bsAfterTerrestrial() async {
+        var receives = false
+        let (model, catalog) = model(receives: { receives })
+        await model.load()
+        receives = true
+        await model.load()
+        #expect(catalog.bands == [BroadcastingType.terrestrial, BroadcastingType.terrestrial, BroadcastingType.bs])
+        #expect(model.stations(showsSubchannels: false, broadcastingType: BroadcastingType.bs).map(\.channel.serviceID) == [101, 141])
+        let all = model.stations(showsSubchannels: true)
+        #expect(all.suffix(3).map(\.channel.serviceID) == [101, 102, 141])
+        #expect(all.dropLast(3).allSatisfy { $0.channel.broadcastingType == BroadcastingType.terrestrial })
+        #expect(model.availability(of: bs[0]) == .available)
+    }
+
+    @Test("↑↓ は BS の中で回る（地上へ出ない）")
+    func stepWithinBand() async {
+        let (model, _) = model(receives: { true })
+        await model.load()
+        let visible = model.stations(showsSubchannels: false, broadcastingType: BroadcastingType.bs)
+        let all = model.stations(showsSubchannels: true, broadcastingType: BroadcastingType.bs)
+        let last = LiveStationKey(bs[0])   // 141
+        #expect(LiveLineup.step(from: last, offset: 1, visible: visible, all: all)?.channel.serviceID == 101)
+        #expect(LiveLineup.step(from: LiveStationKey(bs[1]), offset: -1, visible: visible, all: all)?.channel.serviceID == 141)
+    }
+}

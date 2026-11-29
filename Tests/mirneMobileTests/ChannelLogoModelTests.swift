@@ -22,7 +22,7 @@ private final class BandLogos: ProgramGuideService, Sendable {
         return logos
     }
     func versionTable(broadcastingType: Int) async throws -> Data { throw NasneError.validation("test", "使わない") }
-    func fetch(versionTable: Data) async throws -> EPGFetchResult { throw NasneError.validation("test", "使わない") }
+    func fetch(versionTable: Data, broadcastingType: Int) async throws -> EPGFetchResult { throw NasneError.validation("test", "使わない") }
 }
 
 private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x01])

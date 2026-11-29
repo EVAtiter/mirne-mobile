@@ -176,11 +176,12 @@ struct ViewerChoiceMenu<Label: View>: View {
 
     var body: some View {
         Menu {
-            ForEach(choices) { choice in
-                Button(action: choice.action) {
-                    if choice.isSelected { SwiftUI.Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
+            ForEach(Array(ViewerChoice.sections(choices).enumerated()), id: \.offset) { _, section in
+                if let title = section.title {
+                    Section(title) { buttons(section.choices) }
+                } else {
+                    buttons(section.choices)
                 }
-                .disabled(choice.isDisabled)
             }
         } label: {
             label()
@@ -191,6 +192,15 @@ struct ViewerChoiceMenu<Label: View>: View {
         .environment(\.colorScheme, .dark)
         .lineLimit(1)
         .fixedSize(horizontal: !truncatesLabel, vertical: true)
+    }
+
+    private func buttons(_ choices: [ViewerChoice]) -> some View {
+        ForEach(choices) { choice in
+            Button(action: choice.action) {
+                if choice.isSelected { SwiftUI.Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
+            }
+            .disabled(choice.isDisabled)
+        }
     }
 }
 

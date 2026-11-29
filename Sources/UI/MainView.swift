@@ -32,7 +32,8 @@ struct MainView: View {
     /// 番組表にサブチャンネルも並べるか（設定。既定は隠す）
     @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = false
 
-    init(services: NasneServices, liveStatus: LiveStatusMonitor, channels: ChannelCatalog, logos: ChannelLogoModel?, library: LibraryStore?,
+    init(services: NasneServices, liveStatus: LiveStatusMonitor, channels: ChannelCatalog, bsChannels: ChannelCatalog?,
+         bsAvailable: @escaping @MainActor () -> Bool, logos: ChannelLogoModel?, library: LibraryStore?,
          viewing: ViewingRecorder?, openViewer: (() -> Void)?, openSettings: @escaping () -> Void) {
         self.services = services
         self.openViewer = openViewer
@@ -41,10 +42,11 @@ struct MainView: View {
         _info = State(initialValue: InfoModel(services: services, liveStatus: liveStatus))
         _recordings = State(initialValue: RecordingsModel(services: services, channels: channels, library: library, viewing: viewing,
                                                           liveStatus: liveStatus))
-        _schedules = State(initialValue: SchedulesModel(schedules: services.schedules, channels: channels, liveStatus: liveStatus))
+        _schedules = State(initialValue: SchedulesModel(schedules: services.schedules, channels: channels, bsChannels: bsChannels,
+                                                        bsAvailable: bsAvailable, liveStatus: liveStatus))
         _media = State(initialValue: MediaModel(services: services, link: liveStatus))
         _lineup = State(initialValue: GuideLineupModel(
-            channels: channels, logos: logos,
+            channels: channels, bsChannels: bsChannels, logos: logos,
             showsSubchannels: UserDefaults.standard.bool(forKey: GuideSettingsKey.showsSubchannels)))
     }
 
@@ -101,6 +103,10 @@ struct MainView: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
             .onChange(of: showsSubchannels) { lineup.showsSubchannels = showsSubchannels }
+            // BS を受信していないと分かったら、番組表を地上に戻す
+            .onChange(of: guideBands) { _, bands in
+                if !bands.contains(lineup.broadcastingType) { lineup.broadcastingType = BroadcastingType.terrestrial }
+            }
             .environment(logoImages)
             .onChange(of: environment.channelLogos?.revision, initial: true) { logoImages.update(from: environment.channelLogos) }
             // メニュー：録画と予約のモデルを渡し（項目の有効・無効に使う）、設定…（⌘,）の頼みを受ける
@@ -189,16 +195,19 @@ struct MainView: View {
         case .info: InfoView(model: info)
         case .media: MediaView(model: media, openViewer: openViewer)
         case .recordings: RecordingsView(model: recordings, openViewer: openViewer)
-        case .schedules: SchedulesView(model: schedules, scheduleService: services.schedules, deviceInfo: services.deviceInfo)
+        case .schedules: SchedulesView(model: schedules, scheduleService: services.schedules, deviceInfo: services.deviceInfo,
+                                         targets: { environment.scheduleTargets() })
         case .guide:
-            if let guide = environment.programGuide {
+            if let guide = environment.programGuide(for: lineup.broadcastingType) ?? environment.programGuide {
                 // 狭い幅では時刻の列を詰め、局の列を画面の幅に 2 局収まる幅にする
                 let sizing = GuideLayout.apply(textScale: MainTextSize.saved(textSize).scale,
                                                compactWidth: layout.usesCompactLayout ? contentWidth : nil)
                 GuideView(guide: guide, lineup: lineup,
-                          scheduling: GuideScheduling(service: services.schedules, deviceInfo: services.deviceInfo, schedules: schedules) { Task { await schedules.reload() } },
+                          scheduling: GuideScheduling(service: services.schedules, deviceInfo: services.deviceInfo, schedules: schedules,
+                                                      targets: { environment.scheduleTargets() }) { Task { await schedules.reload() } },
                           live: guideLive,
-                          commandCenter: environment.mainCommands)
+                          commandCenter: environment.mainCommands,
+                          bands: guideBands)
                     .navigationTitle("番組表")
                     // 寸法は静的に読まれるので、倍率・列の幅が変わったら番組表を作り直す
                     .id(sizing)
@@ -207,6 +216,11 @@ struct MainView: View {
                 Color.clear
             }
         }
+    }
+
+    /// 番組表で選べる放送の種類（BS は受信していると分かった台だけ）
+    private var guideBands: [Int] {
+        GuideBands.available(bsReceives: environment.receivesBS)
     }
 
     /// 番組表の局をライブで見る（視聴の画面を開けなければ無く、局名の欄の視聴のボタンを出さない）
@@ -240,6 +254,8 @@ struct MainView: View {
         Task { await media.reload() }
         Task { await environment.channelLogos?.refresh() }
         Task { await environment.programGuide?.refresh() }
+        // BS を受信しているかは版数表で分かる（受信していなければ EPGGet は送らない。番組表の切り替えも出さない）
+        Task { await environment.bsProgramGuide?.refresh() }
     }
 
     /// 状態から作る知らせ（nasne を探している・各画面の読み込み中と誤り）。画面を開いていなくても出す。
@@ -258,7 +274,8 @@ struct MainView: View {
         if let notice = MainNotices.schedules(isLoading: schedules.schedules.isLoading, loadError: schedules.schedules.error) {
             notices.append(notice)
         }
-        if let notice = MainNotices.guide(canOpen: environment.programGuide != nil, refreshState: environment.programGuide?.state) {
+        if let notice = MainNotices.guide(canOpen: environment.programGuide != nil,
+                                          refreshState: environment.programGuide(for: lineup.broadcastingType)?.state) {
             notices.append(notice)
         }
         if let notice = MainNotices.lineup(isLoading: lineup.channels.isLoading, loadError: lineup.channels.error) {
@@ -277,7 +294,7 @@ struct MainView: View {
         case .reloadRecordings: Task { await recordings.reload() }
         case .reloadSchedules: Task { await schedules.reload() }
         case .reloadInfo: Task { await info.reload() }
-        case .refreshGuide: Task { await environment.programGuide?.refresh() }
+        case .refreshGuide: Task { await environment.programGuide(for: lineup.broadcastingType)?.refresh() }
         case .reloadLineup: Task { await lineup.load() }
         case .reloadMedia: Task { await media.reload() }
         }
@@ -307,7 +324,8 @@ struct MainScreen: View {
     @State private var credentials = CredentialsModel.live()
 
     var body: some View {
-        MainView(services: services, liveStatus: liveStatus, channels: channels, logos: environment.channelLogos,
+        MainView(services: services, liveStatus: liveStatus, channels: channels, bsChannels: environment.bsChannels,
+                 bsAvailable: { [environment] in environment.receivesBS }, logos: environment.channelLogos,
                  library: environment.library, viewing: environment.viewing, openViewer: openViewer,
                  openSettings: { showsSettings = true })
             .id(MainViewIdentity(udn: services.registration.udn, host: services.registration.host))

@@ -106,7 +106,9 @@ struct RecordingsView: View {
                             // まとめの行は自前の行にし、開いているときは中の録画の行をすぐ下に並べる（2026-11-22。前は DisclosureGroup で、
                             // macOS は開閉の印が左・ダブルクリックで開閉、iPad は印が右・1 回のタップで開閉と分かれていた。iPad の形にそろえた）。
                             // 1 回のクリック（タップ）で開け閉めし、開閉の印は行の左端（録画の行の局のロゴの場所）。選べない行なので一覧の primaryAction には来ない
-                            GroupRow(group: group, isExpanded: expandedGroups.contains(group.id))
+                            GroupRow(group: group, isExpanded: expandedGroups.contains(group.id),
+                                     playbackMark: playbackStatus?.mark(forGroupWith: group.titles.map(\.id),
+                                                                        isExpanded: expandedGroups.contains(group.id)))
                                 .contentShape(Rectangle())
                                 .onTapGesture { toggleGroup(group.id) }
                                 .listRowBackground(RecordingRowTint.groupBackground(scheme: colorScheme))
@@ -235,11 +237,22 @@ struct RecordingsView: View {
         }
     }
 
+    /// いま再生している録画と印（録画を再生していなければ nil）
+    private var playbackStatus: RecordingPlaybackStatus? {
+        guard case .recording(let titleID) = environment.nowPlaying,
+              let mark = RecordingPlaybackMark(environment.playback.state) else { return nil }
+        return RecordingPlaybackStatus(titleID: titleID, mark: mark)
+    }
+
     /// 一覧の 1 行（行の枠をカードに知らせる。iPad はダブルタップで再生）
     private func titleRow(_ title: RecordedTitle, indented: Bool = false) -> some View {
         // tag は一番外に付ける（内側に付けると一覧の選択が録画に結び付かず、選んでもカードが出なかった）
         TitleRow(title: title, state: model.viewingState(of: title), isDeleting: model.deletingID == title.id,
-                 isChangingProtection: model.protectingID == title.id)
+                 isChangingProtection: model.protectingID == title.id,
+                 playbackMark: playbackStatus?.mark(forTitle: title.id),
+                 playbackProgress: { [playback = environment.playback] in
+                     RecordingPlaybackProgress.values(position: playback.displaySeconds, duration: playback.durationSeconds)
+                 })
             .padding(.leading, indented ? GroupToggleTiming.childIndent : 0)
             .reportsRowFrame(title.id, into: rowFrames)
             .simultaneousGesture(TapGesture(count: 2).onEnded {
@@ -417,6 +430,10 @@ struct TitleRow: View {
     var isDeleting = false
     /// この録画の保護を切り替えている途中か（右端の印の代わりに回る印を出す）
     var isChangingProtection = false
+    /// この録画を再生しているときの印（右端に出し、途中までの棒の代わりに再生の進み具合の棒を出す。再生していなければ nil）
+    var playbackMark: RecordingPlaybackMark?
+    /// 再生の進み具合（位置・長さ・残り）を読む（再生している行だけが 1 秒ごとに読む）
+    var playbackProgress: () -> (value: Double, total: Double, remaining: Int)? = { nil }
     /// 狭い幅の形（2 行目を短くする）
     @Environment(\.usesCompactLayout) private var compact
     /// 行の頭のロゴ（狭い幅では、ロゴの出る局の局名を省く）
@@ -442,6 +459,8 @@ struct TitleRow: View {
         } else if isChangingProtection {
             ProgressView().controlSize(.regular)
                 .accessibilityLabel("保護を切り替えています")
+        } else if let playbackMark {
+            RecordingPlaybackSymbol(mark: playbackMark)
         } else if state == .unwatched {
             Image(systemName: "circle.fill")
                 .font(.system(size: ViewingMark.unwatchedSymbolSize))
@@ -472,7 +491,22 @@ struct TitleRow: View {
                 if title.isProtected { Image(systemName: "lock.fill").help("保護") }
             }
             .scaledFont(.caption).foregroundStyle(.secondary)
-            if let position = state.resumeSeconds {
+            if playbackMark != nil {
+                // 再生している間は、再生の位置で棒と残りを描き直す（手元の記録は 30 秒ごとなので、それより細かく動かす）
+                TimelineView(.periodic(from: .now, by: RecordingPlaybackTiming.progressInterval)) { _ in
+                    if let progress = playbackProgress() {
+                        HStack(spacing: 6) {
+                            // 再生している行は棒と残りを文字と同じ色にして、止まっている行の淡い棒と見分ける。残りは視聴の画面の時刻と同じ書き方
+                            ProgressView(value: progress.value, total: progress.total)
+                                .progressViewStyle(.linear).controlSize(.mini)
+                                .tint(.primary)
+                                .frame(maxWidth: ViewingMark.progressWidth)
+                            Text("残り \(PlaybackTimeFormat.text(Double(progress.remaining)))")
+                                .scaledFont(.caption2, monospacedDigit: true).foregroundStyle(.primary)
+                        }
+                    }
+                }
+            } else if let position = state.resumeSeconds {
                 HStack(spacing: 6) {
                     ProgressView(value: min(position, Double(title.durationSeconds ?? 0)), total: Double(max(title.durationSeconds ?? 1, 1)))
                         .progressViewStyle(.linear).controlSize(.mini)
@@ -547,11 +581,46 @@ enum RecordingRowTint {
     }
 }
 
+/// 再生中の印（行の右端の枠）：再生している間は動く波形、止めている間は一時停止の印。色は文字と同じ（2026-11-29。初めはアクセントの色）
+struct RecordingPlaybackSymbol: View {
+    let mark: RecordingPlaybackMark
+
+    var body: some View {
+        Group {
+            switch mark {
+            case .playing:
+                Image(systemName: "waveform")
+                    .symbolEffect(.variableColor.iterative, options: .repeating)
+            case .paused:
+                Image(systemName: "pause.fill")
+            }
+        }
+        .font(.system(size: RecordingPlaybackTiming.symbolSize))
+        // 文字と同じ色（選んだ行では白になり、青い背景でも見える。アクセントの色は選んだ行に溶けた）
+        .foregroundStyle(.primary)
+        .frame(width: RecordingPlaybackTiming.symbolSlotWidth)
+        .help(mark.label)
+        .accessibilityLabel(mark.label)
+    }
+}
+
+/// 再生中の印と棒の寸法・間隔（体感の値。画面で見て決める）
+enum RecordingPlaybackTiming {
+    /// 再生している行の棒と残りを描き直す間隔（「残り」の分の表示が変わる粒度。0.5 秒にしても見た目はほぼ同じ）
+    static let progressInterval: TimeInterval = 1
+    /// 再生中の印の大きさ（13 では小さすぎた）
+    static let symbolSize: CGFloat = 18
+    /// 再生中の印の枠の幅（大きくした印が入る幅。未再生の丸の枠より広い）
+    static let symbolSlotWidth: CGFloat = 26
+}
+
 /// まとめの行：まとめの名前・件数・未再生の件数・いちばん新しい録画の日時（未再生は視聴の状態で数える）
 struct GroupRow: View {
     let group: RecordingGroup
     /// 開いているか（左端の印の形）
     var isExpanded = false
+    /// 閉じたまとめの中の録画を再生しているときの印（右端に出す。棒は出さない）
+    var playbackMark: RecordingPlaybackMark?
     @Environment(\.textScale) private var textScale
 
     var body: some View {
@@ -577,6 +646,7 @@ struct GroupRow: View {
                 .scaledFont(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let playbackMark { RecordingPlaybackSymbol(mark: playbackMark) }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

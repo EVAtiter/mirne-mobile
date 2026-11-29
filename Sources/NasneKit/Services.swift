@@ -75,8 +75,8 @@ extension TitleCatalogService {
 public protocol ProgramGuideService: Sendable {
     /// 版数表（`status/EPGVersionInfoGet` の応答）。前と同じなら EPGGet を送らなくてよい
     func versionTable(broadcastingType: Int) async throws -> Data
-    /// 読んだ版数表のサービスで EPGGet を送り、EIT のセクションにする
-    func fetch(versionTable: Data) async throws -> EPGFetchResult
+    /// 読んだ版数表のサービスで EPGGet を送り、EIT のセクションにする（`broadcastingType` は EIT の読み方を決める。BS は拡張形式の番組名も読む）
+    func fetch(versionTable: Data, broadcastingType: Int) async throws -> EPGFetchResult
     func logos(broadcastingType: Int) async throws -> [Int: Data]
 }
 
@@ -85,9 +85,14 @@ extension ProgramGuideService {
         try await versionTable(broadcastingType: BroadcastingType.terrestrial)
     }
 
+    /// 地上の版数表で EPGGet を送る
+    public func fetch(versionTable: Data) async throws -> EPGFetchResult {
+        try await fetch(versionTable: versionTable, broadcastingType: BroadcastingType.terrestrial)
+    }
+
     /// 版数表を読んでから EPGGet を送る
     public func fetch(broadcastingType: Int = BroadcastingType.terrestrial) async throws -> EPGFetchResult {
-        try await fetch(versionTable: versionTable(broadcastingType: broadcastingType))
+        try await fetch(versionTable: versionTable(broadcastingType: broadcastingType), broadcastingType: broadcastingType)
     }
 
     public func logos() async throws -> [Int: Data] {

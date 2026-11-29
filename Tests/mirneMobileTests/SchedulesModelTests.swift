@@ -139,6 +139,11 @@ private struct NamedChannels: DeviceInfoService {
     var hdds: [HDDEntry]? = []
     func channels(broadcastingType: Int) async throws -> [Channel] {
         if fails { throw NasneError.unreachable("webapi:/status/channelListGet", cause: URLError(.timedOut)) }
+        // BS は地上と同じ serviceID の局（放送の種類で引き分けるかを見る）
+        if broadcastingType == BroadcastingType.bs {
+            return [Channel(broadcastingType: BroadcastingType.bs, networkID: 4, transportStreamID: 0x7E10,
+                            serviceID: 0x41f0, serviceType: Channel.televisionServiceType, channelNumber: 241, serviceName: "テスト局BS")]
+        }
         return [Channel(broadcastingType: BroadcastingType.terrestrial, networkID: 0x7E00, transportStreamID: 0x7E00,
                         serviceID: 0x41f0, serviceType: Channel.televisionServiceType, channelNumber: 1, serviceName: "テスト局1")]
     }
@@ -199,6 +204,25 @@ struct SchedulesModelTests {
         #expect(model.channelName(model.sortedSchedules[0].channel) == "テスト局1")
         #expect(model.channelName(model.sortedSchedules[1].channel) == "サービス 0x4210")
         #expect(QualityMode.label(model.sortedSchedules[2].desiredQualityMode) == "3倍")
+    }
+
+    @Test("BS：受信している台だけ、手動の予約の局に BS の局を足す（地上の後）。局名は予約の放送の種類の一覧から引く")
+    func bsChannels() async throws {
+        var receives = false
+        let bs = ChannelCatalog(deviceInfo: NamedChannels(), broadcastingType: BroadcastingType.bs)
+        let model = SchedulesModel(schedules: FixedSchedules(try schedules(sample)), channels: ChannelCatalog(deviceInfo: NamedChannels()),
+                                   bsChannels: bs, bsAvailable: { receives },
+                                   liveStatus: LiveStatusMonitor(deviceInfo: NamedChannels(), initialLink: .online))
+        await model.reload()
+        await bs.load()
+        #expect(model.channels.map(\.serviceName) == ["テスト局1"])
+        receives = true
+        #expect(model.channels.map(\.serviceName) == ["テスト局1", "テスト局BS"])
+        #expect(model.channelName(ScheduleChannel(broadcastingType: BroadcastingType.bs, channelType: BroadcastingType.bs, serviceID: 0x41f0)) == "テスト局BS")
+        #expect(model.channelName(ScheduleChannel(broadcastingType: BroadcastingType.terrestrial, channelType: BroadcastingType.terrestrial, serviceID: 0x41f0)) == "テスト局1")
+        let sections = ScheduleChannelSections.sections(model.channels)
+        #expect(sections.map(\.broadcastingType) == [BroadcastingType.terrestrial, BroadcastingType.bs])
+        #expect(sections.last.map { ChannelMenuLabel.text($0.channels[0]) } == "241  テスト局BS")
     }
 
     @Test("局名が読めなくても予約の一覧は出す")
@@ -449,6 +473,64 @@ struct ScheduleCreationTests {
         let defaulted = ScheduleCreationModel(channels: creationChannels, service: plain, now: { creationNow })
         await defaulted.submit()
         #expect(plain.created.map(\.recordDestination) == [.internalHDD])
+    }
+
+    @Test("予約先：既定は見ている台。ほかの台を選ぶと、その台で局を確かめてから、その台の録画先で確かめと作成を送る")
+    func createsOnSelectedTarget() async {
+        let current = FixedSchedules()
+        let other = FixedSchedules()
+        let targets = [
+            ScheduleTarget(id: "uuid:current", name: "居間", service: current, destination: { .internalHDD }, receives: nil),
+            ScheduleTarget(id: "uuid:other", name: "書斎", service: other, destination: { .externalHDD },
+                           receives: { channel in channel.serviceID == 0x4010 }),
+        ]
+        let model = ScheduleCreationModel(channels: creationChannels, service: current, targets: targets, now: { creationNow })
+        #expect(model.offersTargetChoice && model.targetID == "uuid:current")
+        model.targetID = "uuid:other"
+        model.channelKey = creationChannels[1].scheduleKey
+        await model.submit()
+        #expect(current.checked.isEmpty && current.created.isEmpty)
+        #expect(other.created.map(\.recordDestination) == [.externalHDD])
+        if case .created = model.phase {} else { Issue.record("作られていない: \(model.phase)") }
+    }
+
+    @Test("予約先：ほかの台がその局を受信していなければ送らない（局の一覧が読めなければその誤り）")
+    func refusesChannelNotReceived() async {
+        let current = FixedSchedules()
+        let other = FixedSchedules()
+        let refusing = ScheduleTarget(id: "uuid:other", name: "書斎", service: other, destination: { .internalHDD },
+                                      receives: { _ in false })
+        let model = ScheduleCreationModel(channels: creationChannels, service: current,
+                                          targets: [ScheduleTarget(id: "uuid:current", name: "居間", service: current,
+                                                                   destination: { .internalHDD }, receives: nil), refusing],
+                                          now: { creationNow })
+        model.targetID = "uuid:other"
+        await model.submit()
+        #expect(model.phase == .failed(ErrorText.channelNotReceived, mayHaveCreated: false))
+        #expect(other.checked.isEmpty && other.created.isEmpty && current.created.isEmpty)
+
+        let failing = ScheduleTarget(id: "uuid:other", name: "書斎", service: other, destination: { .internalHDD },
+                                     receives: { _ in throw NasneError.unreachable("test") })
+        let second = ScheduleCreationModel(channels: creationChannels, service: current,
+                                           targets: [ScheduleTarget(id: "uuid:current", name: "居間", service: current,
+                                                                    destination: { .internalHDD }, receives: nil), failing],
+                                           now: { creationNow })
+        second.targetID = "uuid:other"
+        await second.submit()
+        if case .failed(_, let mayHaveCreated) = second.phase { #expect(!mayHaveCreated) } else { Issue.record("誤りにならない") }
+        #expect(other.created.isEmpty)
+    }
+
+    @Test("予約先が 1 台なら選ばない（見ている台に送る）")
+    func singleTarget() async {
+        let current = FixedSchedules()
+        let model = ScheduleCreationModel(channels: creationChannels, service: current,
+                                          targets: [ScheduleTarget(id: "uuid:current", name: "居間", service: current,
+                                                                   destination: { .internalHDD }, receives: nil)],
+                                          now: { creationNow })
+        #expect(!model.offersTargetChoice)
+        await model.submit()
+        #expect(current.created.count == 1)
     }
 
     @Test("競合の確認は重なる予約を読み、作成は応答の 0x を外した ID を返す")

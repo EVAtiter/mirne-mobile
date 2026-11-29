@@ -27,6 +27,9 @@ final class AppEnvironment {
     private(set) var channels: ChannelCatalog?
     /// 番組表の取り直しと番組表（登録した nasne ごと。登録するまで・番組表を開けなかったときは nil）
     private(set) var programGuide: ProgramGuideModel?
+    /// BS の局の一覧と番組表（番組表は地上と同じファイル。BS を受信していなければ番組表の画面に出さない）
+    private(set) var bsChannels: ChannelCatalog?
+    private(set) var bsProgramGuide: ProgramGuideModel?
     /// 局のロゴ（番組表・録画・予約の画面で共通。登録するまでは nil）
     private(set) var channelLogos: ChannelLogoModel?
     /// 録画一覧のキャッシュ（登録するまで・開けなかったときは nil）
@@ -163,6 +166,32 @@ final class AppEnvironment {
         return NasneDisplayName.names(for: registrations.entries)[key] ?? services?.registration.friendlyName
     }
 
+    /// 予約を作るシートの予約先（登録した台。見ている台は今の部品、ほかの台は保存した登録から部品を作る）。
+    /// ほかの台は送る前に局の一覧で、その局を受信しているかを確かめる。部品を作れない台は入れない
+    func scheduleTargets() -> [ScheduleTarget] {
+        guard let services else { return [] }
+        let names = NasneDisplayName.names(for: registrations.entries)
+        let currentKey = services.registration.storageKey
+        return registrations.entries.compactMap { entry in
+            let name = names[entry.key] ?? entry.registration.friendlyName
+            if entry.key == currentKey {
+                return ScheduleTarget(id: entry.key, name: name, service: services.schedules,
+                                      destination: { [deviceInfo = services.deviceInfo] in await RecordDestination.preferred(from: deviceInfo) },
+                                      receives: nil)
+            }
+            guard let other = try? NasneServices.live(registration: entry.registration, device: entry.device, client: client) else {
+                return nil
+            }
+            let deviceInfo = other.deviceInfo
+            return ScheduleTarget(id: entry.key, name: name, service: other.schedules,
+                                  destination: { await RecordDestination.preferred(from: deviceInfo) },
+                                  receives: { channel in
+                                      try await deviceInfo.channels(broadcastingType: channel.broadcastingType)
+                                          .contains { $0.scheduleKey == channel.scheduleKey }
+                                  })
+        }
+    }
+
     /// このアプリの中だけの呼び名を付ける（設定の「名前を変える…」。空なら本体名に戻す）
     func renameNasne(key: String, to name: String) throws {
         try store.rename(key: key, customName: name)
@@ -202,8 +231,12 @@ final class AppEnvironment {
         self.services = services
         restoreError = nil
         programGuide = Self.makeProgramGuide(services: services, link: liveStatus, nasneKey: key)
+        let bsChannels = ChannelCatalog(deviceInfo: services.deviceInfo, link: liveStatus, broadcastingType: BroadcastingType.bs)
+        self.bsChannels = bsChannels
+        bsProgramGuide = programGuide.flatMap { Self.makeSatelliteGuide(sharing: $0, channels: bsChannels, services: services, link: liveStatus, nasneKey: key) }
         LiveSettingsKey.moveLegacyLastStation(to: key)
-        live = LiveModel(channels: channels, catalog: services.liveCatalog, programGuide: programGuide?.store, nasneKey: key)
+        live = LiveModel(channels: channels, bsChannels: bsChannels, bsAvailable: { [weak self] in self?.receivesBS == true },
+                         catalog: services.liveCatalog, programGuide: programGuide?.store, nasneKey: key)
         // 局のロゴ：保存したものをすぐ出す。nasne からの読み直しと番組表の取り直しは、届くと分かったときに主ウィンドウが頼む
         // （起動したとき・登録したとき・つながり直したとき。版数表が前と同じなら EPGGet は送らない）
         let logos = ChannelLogoModel(source: services.programGuide, store: programGuide?.store, link: liveStatus)
@@ -225,6 +258,31 @@ final class AppEnvironment {
                 .error("番組表を開けない: \(NasneDiagnostics.summary(error), privacy: .public)")
             return nil
         }
+    }
+
+    /// BS の番組表の取り直しのモデル（地上と同じ番組表のファイル。版数表の控えは別のファイル）。
+    /// 版数表を局の一覧のテレビのサービスに絞る（読めなければ取り直さない）
+    private static func makeSatelliteGuide(sharing terrestrial: ProgramGuideModel, channels: ChannelCatalog, services: NasneServices,
+                                           link: LiveStatusMonitor, nasneKey: String) -> ProgramGuideModel? {
+        guard let url = try? ProgramGuideFiles.storeURL(for: nasneKey) else { return nil }
+        return ProgramGuideModel(service: services.programGuide, store: terrestrial.store,
+                                 versions: FileProgramGuideVersionStore(fileURL: ProgramGuideFiles.versionURL(storeURL: url, broadcastingType: BroadcastingType.bs)),
+                                 link: link, broadcastingType: BroadcastingType.bs) { [weak channels] in
+            guard let channels else { return nil }
+            await channels.load()
+            return channels.channels.value.map { list in
+                Set(list.filter { $0.serviceType == Channel.televisionServiceType }
+                    .map { EPGStore.ServiceKey(networkID: $0.networkID, transportStreamID: $0.transportStreamID, serviceID: $0.serviceID) })
+            }
+        }
+    }
+
+    /// BS を受信していると分かったか（番組表の放送の種類の切り替えと、手動の予約の BS の局を出すか）
+    var receivesBS: Bool { bsProgramGuide?.receivesBroadcast == true }
+
+    /// 放送の種類の番組表の取り直しのモデル（BS は受信していなくても返す）
+    func programGuide(for broadcastingType: Int) -> ProgramGuideModel? {
+        broadcastingType == BroadcastingType.bs ? bsProgramGuide : programGuide
     }
 
     /// 録画一覧のキャッシュを開く。開けなければ nil（キャッシュなしで nasne から取る）
@@ -254,6 +312,7 @@ final class AppEnvironment {
         await viewing?.flush()
         // 届かずに頼み直している番組表の取り直しは待たずに取り消す
         await programGuide?.cancelAndFinish()
+        await bsProgramGuide?.cancelAndFinish()
         await library?.close()
     }
 
@@ -301,9 +360,11 @@ final class AppEnvironment {
             channelLogos = nil
             viewing = nil
             programGuide = nil
+            bsProgramGuide = nil
             services = nil
             liveStatus = nil
             channels = nil
+            bsChannels = nil
         }
         try store.delete(key: key)
         UserDefaults.standard.removeObject(forKey: LiveSettingsKey.lastStation(nasne: key))
@@ -465,18 +526,23 @@ final class AppEnvironment {
         playLive(recordingStation)
     }
 
-    /// ↑↓：前後の局へ（ライブを見ているとき）
+    /// ↑↓：前後の局へ（ライブを見ているとき）。見ている局の放送の種類の中だけで動く（地上と BS はまたがない）
     func stepLive(_ offset: Int) {
         guard let live, case .live(let current) = nowPlaying else { return }
-        let station = LiveLineup.step(from: current, offset: offset, visible: live.stations(showsSubchannels: Self.showsSubchannels),
-                                      all: live.stations(showsSubchannels: true))
+        let band = live.station(current)?.channel.broadcastingType ?? BroadcastingType.terrestrial
+        let station = LiveLineup.step(from: current, offset: offset,
+                                      visible: live.stations(showsSubchannels: Self.showsSubchannels, broadcastingType: band),
+                                      all: live.stations(showsSubchannels: true, broadcastingType: band))
         if let station { playLive(station) }
     }
 
-    /// 数字キー：リモコンキーの局へ（ライブを見ているとき）
+    /// 数字キー：リモコンキーの局へ（地上の局を見ているときだけ。BS を見ているときは効かない）
     func selectLive(remoteKey number: Int) {
-        guard let live, case .live = nowPlaying,
-              let station = LiveLineup.station(remoteKey: number, in: live.stations(showsSubchannels: Self.showsSubchannels)) else { return }
+        guard let live, case .live(let current) = nowPlaying,
+              (live.station(current)?.channel.broadcastingType ?? BroadcastingType.terrestrial) == BroadcastingType.terrestrial,
+              let station = LiveLineup.station(remoteKey: number,
+                                               in: live.stations(showsSubchannels: Self.showsSubchannels, broadcastingType: BroadcastingType.terrestrial))
+        else { return }
         playLive(station)
     }
 

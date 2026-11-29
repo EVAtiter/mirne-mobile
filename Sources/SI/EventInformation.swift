@@ -18,6 +18,9 @@ public struct BroadcastEvent: Sendable, Equatable {
     public var lossless: Bool
     /// ジャンル（コンテント記述子の最初のジャンル）。放送が付けていない・まだ集め直していない番組は nil
     public var genre: ProgramGenre? = nil
+    /// 短形式イベント記述子が無く、番組名を拡張形式イベント記述子の「番組名」の項目から取った（BS の番組表だけ。
+    /// 番組名と概要を運ぶ基本情報の番組があれば、そちらを残す）
+    public var titleFromExtendedItem = false
 
     /// 終了時刻。開始か長さが不明なら nil
     public var end: Date? {
@@ -75,6 +78,8 @@ public struct EITSection: Sendable, Equatable {
     public var isPresentFollowing: Bool { tableID == SITables.tableIDPresentFollowing }
     /// 自 TS の番組表（EIT[schedule] actual）
     public var isSchedule: Bool { SITables.scheduleTableIDs.contains(tableID) }
+    /// 他 TS の番組表（EIT[schedule] other）。BS の番組表は、これも受けないと番組が揃わない局がある（torne mobile HB §73）
+    public var isOtherSchedule: Bool { SITables.otherScheduleTableIDs.contains(tableID) }
 }
 
 /// 番組情報の表の読み方（ARIB STD-B10）。
@@ -89,10 +94,16 @@ enum SITables {
     static let tableIDPresentFollowing: UInt8 = 0x4E
     /// 自 TS の番組表（基本情報 0x50〜0x57・拡張情報 0x58〜0x5F）
     static let scheduleTableIDs: ClosedRange<UInt8> = 0x50...0x5F
+    /// 他 TS の番組表（基本情報 0x60〜0x67・拡張情報 0x68〜0x6F）
+    static let otherScheduleTableIDs: ClosedRange<UInt8> = 0x60...0x6F
     static let tableIDTDT: UInt8 = 0x70
     static let tableIDTOT: UInt8 = 0x73
     /// 短形式イベント記述子
     static let shortEventDescriptor: UInt8 = 0x4D
+    /// 拡張形式イベント記述子（項目名と項目の並び。番組内容・出演者・番組名など）
+    static let extendedEventDescriptor: UInt8 = 0x4E
+    /// 拡張形式イベント記述子の、番組名の項目の名前
+    static let extendedTitleItem = "番組名"
     /// コンテント記述子（ジャンル）
     static let contentDescriptor: UInt8 = 0x54
 
@@ -125,8 +136,10 @@ enum SITables {
         return high * 10 + low
     }
 
-    /// EIT のセクションを読む（CRC は呼び出し側で確かめる）
-    static func parseEIT(_ section: [UInt8]) -> EITSection? {
+    /// EIT のセクションを読む（CRC は呼び出し側で確かめる）。
+    /// `titleFromExtendedItem` なら、短形式イベント記述子の無い番組を、拡張形式の「番組名」の項目を番組名にして載せる
+    /// （BS の番組表。torne mobile HB §73 の BS の規則の 4。地上と生放送の TS では使わない）
+    static func parseEIT(_ section: [UInt8], titleFromExtendedItem: Bool = false) -> EITSection? {
         guard section.count >= 18, eitTableIDs.contains(section[0]) else { return nil }
         let tableID = section[0]
         let serviceID = UInt16(section[3]) << 8 | UInt16(section[4])
@@ -146,24 +159,79 @@ enum SITables {
             guard loopEnd <= end else { break }
             var short: (String, String, Bool)?
             var genre: ProgramGenre?
+            var extended: [(number: Int, items: [(label: String, value: [UInt8])])] = []
             for (tag, body) in PSI.descriptors(section, from: offset + 12, to: loopEnd) {
                 switch tag {
                 case shortEventDescriptor: short = short ?? shortEvent(body)
                 case contentDescriptor: genre = genre ?? ProgramGenre.first(inContentDescriptor: body)
+                case extendedEventDescriptor where titleFromExtendedItem:
+                    if let part = extendedEventItems(body) { extended.append(part) }
                 default: break
                 }
             }
+            var fromExtended = false
+            if short == nil, titleFromExtendedItem, let title = extendedTitle(extended) {
+                short = (title.text, "", title.lossless)
+                fromExtended = true
+            }
             // 番組名の無い番組（拡張情報だけのセクション）は載せない
             if let (title, text, lossless) = short {
-                events.append(BroadcastEvent(tableID: tableID, serviceID: serviceID, eventID: eventID,
-                                             transportStreamID: transportStreamID, originalNetworkID: originalNetworkID,
-                                             start: start, duration: duration, title: title, text: text, lossless: lossless,
-                                             genre: genre))
+                var event = BroadcastEvent(tableID: tableID, serviceID: serviceID, eventID: eventID,
+                                           transportStreamID: transportStreamID, originalNetworkID: originalNetworkID,
+                                           start: start, duration: duration, title: title, text: text, lossless: lossless,
+                                           genre: genre)
+                event.titleFromExtendedItem = fromExtended
+                events.append(event)
             }
             offset = loopEnd
         }
         return EITSection(tableID: tableID, serviceID: serviceID, transportStreamID: transportStreamID,
                           originalNetworkID: originalNetworkID, version: version, sectionNumber: sectionNumber, events: events)
+    }
+
+    /// 拡張形式イベント記述子の 1 つ（descriptor_number と、項目の名前・中身のバイト列の並び）。
+    /// 中身は文字にしないで返す（記述子をまたいで分かれた項目は、つないでから文字にする。`extendedTitle`）
+    static func extendedEventItems(_ body: ArraySlice<UInt8>) -> (number: Int, items: [(label: String, value: [UInt8])])? {
+        let bytes = Array(body)
+        guard bytes.count >= 5 else { return nil }
+        let number = Int(bytes[0] >> 4)
+        let itemsEnd = min(5 + Int(bytes[4]), bytes.count)
+        var items: [(label: String, value: [UInt8])] = []
+        var index = 5
+        while index + 2 <= itemsEnd {
+            let labelLength = Int(bytes[index])
+            guard index + 1 + labelLength < bytes.count else { break }
+            let label = ARIBStringDecoder.decode(bytes[(index + 1)..<(index + 1 + labelLength)]).text
+            index += 1 + labelLength
+            let valueLength = Int(bytes[index])
+            guard index + 1 + valueLength <= bytes.count else { break }
+            items.append((label, Array(bytes[(index + 1)..<(index + 1 + valueLength)])))
+            index += 1 + valueLength
+        }
+        return (number, items)
+    }
+
+    /// 拡張形式の項目から番組名を取る。中身が空白だけなら nil。
+    ///
+    /// 記述子を descriptor_number の順に並べ、項目をこう組み直す（ARIB の運用。denpa〔github.com/danything/denpa〕が実際の放送で確かめた）：
+    /// - **名前が空の項目は、直前の項目の続き**。続きはバイトのままつないでから文字にする（切れ目が 2 バイトの文字の途中に来ることがあり、
+    ///   文字の集合の状態も続きに持ち越されるので、切れ目ごとに文字にすると、そこから先が化ける）
+    /// - **名前のある項目は、直前と同じ名前でも別の項目**。それぞれを初めの状態から文字にし、同じ名前の項目は文字でつなぐ
+    static func extendedTitle(_ parts: [(number: Int, items: [(label: String, value: [UInt8])])]) -> (text: String, lossless: Bool)? {
+        var items: [(label: String, value: [UInt8])] = []
+        for part in parts.sorted(by: { $0.number < $1.number }) {
+            for item in part.items {
+                if item.label.isEmpty {
+                    if !items.isEmpty { items[items.count - 1].value += item.value }
+                } else {
+                    items.append(item)
+                }
+            }
+        }
+        let decoded = items.filter { $0.label == extendedTitleItem }.map { ARIBStringDecoder.decode($0.value) }
+        let text = decoded.map(\.text).joined()
+        guard !decoded.isEmpty, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return (text, decoded.allSatisfy(\.lossless))
     }
 
     /// 短形式イベント記述子（言語 3 バイト・番組名・概要）

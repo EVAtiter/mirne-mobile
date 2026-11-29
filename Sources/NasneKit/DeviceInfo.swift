@@ -106,7 +106,33 @@ public struct Channel: Sendable, Equatable, Hashable {
         self.remoteControlKeyID = remoteControlKeyID
     }
 
-    /// サブチャンネルの serviceID の集合（plan.md §25.3）。
+    /// 番組表で隠せるサブチャンネルの serviceID の集合（放送の種類ごとの見分け方。CS など見分け方の無い種類は空）
+    public static func subchannelServiceIDs(_ channels: [Channel], broadcastingType: Int) -> Set<Int> {
+        switch broadcastingType {
+        case BroadcastingType.terrestrial: subchannelServiceIDs(channels)
+        case BroadcastingType.bs: bsSubchannelServiceIDs(channels)
+        default: []
+        }
+    }
+
+    /// BS のネットワーク（original_network_id）
+    static let bsNetworkID = 4
+
+    /// BS の補助のサービス（同じ局の 2 つ目・3 つ目のテレビのサービス）の serviceID。
+    /// BS は同じ TS に別の局が同居するので、地上のように構造から決められない。torne mobile HB の
+    /// `lib/ui/epg_subchannel_visibility.dart`（衛星を受信できる個体の実測から作った一覧）と同じ。191〜193・200〜202 は独立の局なので入れない。
+    /// **局の改編で古くなる**ことがある（一覧に無い補助のサービスは隠れず、一覧の番号を別の局が使えば隠れる）
+    static let bsAuxiliaryServiceIDs: [ClosedRange<Int>] = [102...104, 142...149, 152...159, 162...169, 172...179, 182...189, 232...233]
+
+    /// BS のサブチャンネル（BS のネットワークのテレビのサービスのうち、`bsAuxiliaryServiceIDs` に入るもの）
+    static func bsSubchannelServiceIDs(_ channels: [Channel]) -> Set<Int> {
+        Set(channels.filter { channel in
+            channel.networkID == bsNetworkID && channel.serviceType == televisionServiceType
+                && bsAuxiliaryServiceIDs.contains { $0.contains(channel.serviceID) }
+        }.map(\.serviceID))
+    }
+
+    /// サブチャンネルの serviceID の集合（plan.md §25.3。地上）。
     /// 同じ (networkID, transportStreamID) の中で、TV サービスのうち最小の serviceID を本チャンネル、
     /// 残りの TV サービスをサブとする。`branchNumber` は全件 0、局名の末尾の数字は本とサブで同名の局があるので使えない。
     /// TV サービスでないもの（臨時・データなど）はどちらにも入れない

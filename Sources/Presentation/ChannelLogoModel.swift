@@ -77,9 +77,12 @@ public final class ChannelLogoModel {
     }
 
     /// 地上の局のロゴ（serviceID → PNG。番組表に使う）
-    public var terrestrial: [Int: Data] {
+    public var terrestrial: [Int: Data] { logos(for: BroadcastingType.terrestrial) }
+
+    /// 放送の種類の局のロゴ（serviceID → PNG。番組表に使う）
+    public func logos(for broadcastingType: Int) -> [Int: Data] {
         var result: [Int: Data] = [:]
-        for (key, png) in logos where key.broadcastingType == BroadcastingType.terrestrial { result[key.serviceID] = png }
+        for (key, png) in logos where key.broadcastingType == broadcastingType { result[key.serviceID] = png }
         return result
     }
 }

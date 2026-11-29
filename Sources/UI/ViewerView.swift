@@ -774,7 +774,22 @@ struct ViewerChoice: Identifiable {
     let title: String
     let isSelected: Bool
     var isDisabled = false
+    /// 節の見出し（続く選択肢で同じなら 1 つの節。nil なら節に分けない）
+    var section: String? = nil
     let action: () -> Void
+
+    /// 続く選択肢を節ごとにまとめる（見出しの出てきた順）
+    static func sections(_ choices: [ViewerChoice]) -> [(title: String?, choices: [ViewerChoice])] {
+        var result: [(title: String?, choices: [ViewerChoice])] = []
+        for choice in choices {
+            if let last = result.last, last.title == choice.section {
+                result[result.count - 1].choices.append(choice)
+            } else {
+                result.append((choice.section, [choice]))
+            }
+        }
+        return result
+    }
 }
 
 /// 速さのメニュー（操作部。録画だけ。等速のときはメーターの絵、ほかの速さのときは今の速さを出す。2026-11-23）
@@ -831,9 +846,12 @@ struct LiveStationMenu: View {
     var body: some View {
         let currentStation = current.flatMap { live.station($0) }
         let stations = Self.items(live.stations(showsSubchannels: showsSubchannels), current: currentStation)
+        // 放送の種類が 2 つ以上なら「地上」「BS」の節に分ける
+        let sectioned = Set(stations.map(\.channel.broadcastingType)).count > 1
         ViewerChoiceMenu(choices: stations.map { station in
             ViewerChoice(id: "\(station.key)", title: Self.itemText(station, program: narrow ? nil : live.programs[station.key]),
-                         isSelected: station.key == current, isDisabled: station.unavailableReason != nil) { select(station) }
+                         isSelected: station.key == current, isDisabled: station.unavailableReason != nil,
+                         section: sectioned ? GuideBands.label(station.channel.broadcastingType) : nil) { select(station) }
         }, truncatesLabel: truncatesTitle) {
             Text(currentStation.map(Self.title) ?? "局を選ぶ")
         }
@@ -842,15 +860,19 @@ struct LiveStationMenu: View {
         .task { await live.refreshPrograms() }
     }
 
-    /// 一覧に並べる局（番組表から隠したサブチャンネルを見ているときは、それも最後に入れる）
+    /// 一覧に並べる局（番組表から隠したサブチャンネルを見ているときは、それも同じ放送の種類の最後に入れる）
     static func items(_ stations: [LiveStation], current: LiveStation?) -> [LiveStation] {
         guard let current, !stations.contains(where: { $0.key == current.key }) else { return stations }
-        return stations + [current]
+        let band = current.channel.broadcastingType
+        let end = (stations.lastIndex { $0.channel.broadcastingType == band }).map { $0 + 1 } ?? stations.endIndex
+        var items = stations
+        items.insert(current, at: end)
+        return items
     }
 
-    /// メニューの見出し（リモコンキーと局名）
+    /// メニューの見出し（地上はリモコンキー、BS はチャンネル番号と局名）
     static func title(_ station: LiveStation) -> String {
-        station.channel.remoteControlKey.map { "\($0)  \(station.channel.serviceName)" } ?? station.channel.serviceName
+        ChannelMenuLabel.text(station.channel)
     }
 
     /// 一覧の 1 行（見られない局は理由を添える）

@@ -19,13 +19,16 @@ struct SchedulesView: View {
     let scheduleService: any ScheduleService
     /// 予約の録画先を決めるのに HDD の一覧を読む
     let deviceInfo: any DeviceInfoService
+    /// 予約を作るシートの予約先（登録した台）
+    let targets: () -> [ScheduleTarget]
     /// 狭い幅の形（「マニュアル予約」は絵だけ）
     @Environment(\.usesCompactLayout) private var compact
 
     /// マニュアル予約のモデル（録画先は送る直前に HDD の一覧から決める）
     private func creationModel() -> ScheduleCreationModel {
         ScheduleCreationModel(channels: model.channels, service: scheduleService,
-                              destination: { [deviceInfo] in await RecordDestination.preferred(from: deviceInfo) })
+                              destination: { [deviceInfo] in await RecordDestination.preferred(from: deviceInfo) },
+                              targets: targets())
     }
 
     var body: some View {
@@ -288,11 +291,22 @@ struct ScheduleCreationView: View {
     /// 手動の予約の入力（局・開始・長さ・画質）
     private var manualSection: some View {
         Section {
-            ScheduleNasneRow(name: nasneName)
+            ScheduleTargetRow(model: model, currentName: nasneName)
             Picker("局", selection: $model.channelKey) {
-                ForEach(model.channels, id: \.scheduleKey) { channel in
-                    Text(channel.remoteControlKey.map { "\($0)  \(channel.serviceName)" } ?? channel.serviceName)
-                        .tag(Optional(channel.scheduleKey))
+                let sections = ScheduleChannelSections.sections(model.channels)
+                if sections.count > 1 {
+                    // 放送の種類ごとの節（BS を受信している台）
+                    ForEach(sections, id: \.broadcastingType) { section in
+                        Section(GuideBands.label(section.broadcastingType)) {
+                            ForEach(section.channels, id: \.scheduleKey) { channel in
+                                Text(ChannelMenuLabel.text(channel)).tag(Optional(channel.scheduleKey))
+                            }
+                        }
+                    }
+                } else {
+                    ForEach(model.channels, id: \.scheduleKey) { channel in
+                        Text(ChannelMenuLabel.text(channel)).tag(Optional(channel.scheduleKey))
+                    }
                 }
             }
             DatePicker("開始", selection: $model.start, displayedComponents: [.date, .hourAndMinute])
@@ -320,7 +334,7 @@ struct ScheduleCreationView: View {
     private func programSection(_ program: ScheduleProgram) -> some View {
         Section {
             Text(program.title.isEmpty ? "（番組名なし）" : program.title).scaledFont(.headline)
-            ScheduleNasneRow(name: nasneName)
+            ScheduleTargetRow(model: model, currentName: nasneName)
             LabeledContent("局", value: program.channel.serviceName)
             LabeledContent("放送", value: "\(program.start.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute()))〜\(program.end.formatted(.dateTime.hour().minute()))")
             if let duration = RecordingFormat.duration(program.durationSeconds) { LabeledContent("長さ", value: duration) }
@@ -371,6 +385,25 @@ struct ScheduleNasneRow: View {
 
     var body: some View {
         if let name { LabeledContent("予約先", value: name) }
+    }
+}
+
+/// 予約を作るシートの「予約先」の行。登録した台が 2 台以上なら選べる（2026-11-27）。1 台なら表示だけ。
+/// ほかの台を選んでも、見ている nasne は切り替えない（予約はその台に入り、今の予約の一覧には出ない）
+struct ScheduleTargetRow: View {
+    @Bindable var model: ScheduleCreationModel
+    /// 見ている nasne の呼び名（選べないときに出す）
+    let currentName: String?
+
+    var body: some View {
+        if model.offersTargetChoice {
+            Picker("予約先", selection: $model.targetID) {
+                ForEach(model.targets) { target in Text(target.name).tag(Optional(target.id)) }
+            }
+            .disabled(model.phase.isBusy)
+        } else {
+            ScheduleNasneRow(name: currentName)
+        }
     }
 }
 

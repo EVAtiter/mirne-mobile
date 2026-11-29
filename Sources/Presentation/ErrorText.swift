@@ -90,6 +90,11 @@ public enum ErrorText {
                        "nasne の電源と、この Mac が同じネットワークにつながっているかを確かめてください。"),
     ]
 
+    /// 予約先の nasne がその局を受信していない（局の一覧に無い。送らない）
+    public static let channelNotReceived = ErrorPresentation(
+        title: "予約先の nasne では受信していない局です",
+        message: "予約先の nasne の局の一覧に、この局がありません。予約先を替えてください。")
+
     /// 誤りを画面に出す形に直す
     public static func present(_ error: any Error) -> ErrorPresentation {
         switch error {

@@ -4,7 +4,7 @@ import Observation
 // 予約の一覧と詳細と、手動の予約の作成・変更・削除。
 //
 // 一覧は `X_GetRecordScheduleList`（50 件ずつ頁を送る）を、開始の早い順に並べる。局名は nasne のチャンネル一覧
-// （地上）から serviceID で引き、読めなければ serviceID のまま出す（予約の一覧は止めない）。
+// （予約の放送の種類のもの。地上と BS）から serviceID で引き、読めなければ serviceID のまま出す（予約の一覧は止めない）。
 // AppKit・SwiftUI に依存させない。
 
 /// 予約の一覧のモデル
@@ -14,24 +14,36 @@ public final class SchedulesModel {
     public private(set) var schedules = Loadable<[RecordSchedule]>.idle
     /// 選んだ予約の ID（一覧の item id）
     public var selectedID: String?
-    /// テレビの局（番組表と同じ並び。サブチャンネルも入れる）。チャンネル一覧が読めなければ空
+    /// テレビの局（番組表と同じ並び。サブチャンネルも入れる。地上の後に、BS を受信している台なら BS）。チャンネル一覧が読めなければ空
     public var channels: [Channel] {
-        GuideLineupModel.lineup(catalog.channels.value ?? [], showsSubchannels: true)
+        let choices = bsAvailable() ? catalogs : [catalog]
+        return choices.flatMap { catalog in
+            GuideLineupModel.lineup(catalog.channels.value ?? [], broadcastingType: catalog.broadcastingType, showsSubchannels: true)
+        }
     }
 
     private let service: any ScheduleService
     /// 局の一覧（ほかの画面と共通）
     private let catalog: ChannelCatalog
+    /// BS の局の一覧（ほかの画面と共通。無ければ地上だけ）。読むのは BS の番組表のモデル（受信している台だけ）
+    private let bsCatalog: ChannelCatalog?
+    /// BS の局を選べるか（BS を受信していると分かった台だけ。番組表の放送の種類の切り替えと同じ）
+    private let bsAvailable: @MainActor () -> Bool
+    /// 局を読む一覧（地上・BS の順）
+    private var catalogs: [ChannelCatalog] { [catalog] + (bsCatalog.map { [$0] } ?? []) }
     /// 集約ステータスの見回り（予約の一覧の世代。ほかの画面と共通）
     private let liveStatus: LiveStatusMonitor
     private let now: @Sendable () -> Date
     /// 読み直すかの判断（前に一覧を読んだときの世代と時刻）
     @ObservationIgnored private var tracker = ListRefreshTracker(fallbackInterval: SchedulesRefresh.fallbackInterval)
 
-    public init(schedules: any ScheduleService, channels: ChannelCatalog, liveStatus: LiveStatusMonitor,
-                now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(schedules: any ScheduleService, channels: ChannelCatalog, bsChannels: ChannelCatalog? = nil,
+                bsAvailable: @escaping @MainActor () -> Bool = { false },
+                liveStatus: LiveStatusMonitor, now: @escaping @Sendable () -> Date = { Date() }) {
         service = schedules
         catalog = channels
+        bsCatalog = bsChannels
+        self.bsAvailable = bsAvailable
         self.liveStatus = liveStatus
         self.now = now
     }
@@ -52,9 +64,10 @@ public final class SchedulesModel {
         return schedules.value?.first { $0.id == selectedID }
     }
 
-    /// 局名（引けなければ serviceID の 16 進）。チャンネル一覧から serviceID で引く（局名の無い項目は使わない）
+    /// 局名（引けなければ serviceID の 16 進）。予約の放送の種類のチャンネル一覧から serviceID で引く（局名の無い項目は使わない）
     public func channelName(_ channel: ScheduleChannel) -> String {
-        let named = catalog.channels.value?.last { $0.serviceID == channel.serviceID && !$0.serviceName.isEmpty }
+        let list = catalogs.first { $0.broadcastingType == channel.broadcastingType }?.channels.value
+        let named = list?.last { $0.serviceID == channel.serviceID && !$0.serviceName.isEmpty }
         return named?.serviceName ?? "サービス \(channel.serviceIDHex)"
     }
 
@@ -200,6 +213,30 @@ public struct ScheduleProgram: Sendable, Equatable {
     public func isReservable(at now: Date) -> Bool { end > now }
 }
 
+/// 予約を送る先の nasne（予約を作るシートで選ぶ。2026-11-27）
+public struct ScheduleTarget: Sendable, Identifiable {
+    /// 台の鍵
+    public let id: String
+    /// 呼び名
+    public let name: String
+    let service: any ScheduleService
+    /// 録画先（内蔵・外付け）を決める（送る直前に読む）
+    let destination: @Sendable () async -> RecordDestination
+    /// 局を受信しているか。見ている台は nil で確かめない（局は見ている台の一覧から選んでいる）。
+    /// ほかの台は送る前にその台の局の一覧で確かめ、無ければ送らない（ほかの局へ黙って替えない）
+    let receives: (@Sendable (Channel) async throws -> Bool)?
+
+    public init(id: String, name: String, service: any ScheduleService,
+                destination: @escaping @Sendable () async -> RecordDestination,
+                receives: (@Sendable (Channel) async throws -> Bool)?) {
+        self.id = id
+        self.name = name
+        self.service = service
+        self.destination = destination
+        self.receives = receives
+    }
+}
+
 /// 予約の作成のモデル。手動の予約（時刻を指定した予約。eventId 0）と、
 /// 番組表からの予約（`program` がある。eventId 付き）。
 ///
@@ -241,6 +278,10 @@ public final class ScheduleCreationModel {
     public private(set) var phase = Phase.editing
     /// 番組表から予約する番組（手動の予約なら nil）
     public let program: ScheduleProgram?
+    /// 予約先に選べる nasne（登録した台。2 台以上のときだけシートで選ぶ。空なら `service` に送る）
+    public let targets: [ScheduleTarget]
+    /// 選んだ予約先の鍵（既定は見ている台）
+    public var targetID: String?
 
     private let service: any ScheduleService
     private let now: @Sendable () -> Date
@@ -251,11 +292,14 @@ public final class ScheduleCreationModel {
 
     public init(channels: [Channel], service: any ScheduleService,
                 destination: @escaping @Sendable () async -> RecordDestination = { .internalHDD },
+                targets: [ScheduleTarget] = [],
                 now: @escaping @Sendable () -> Date = Date.init) {
         self.channels = channels
         self.service = service
         self.destination = destination
         self.now = now
+        self.targets = targets
+        targetID = Self.currentTargetID(in: targets)
         program = nil
         channelKey = channels.first?.scheduleKey
         start = ScheduleCreationDefaults.start(after: now())
@@ -266,17 +310,31 @@ public final class ScheduleCreationModel {
     /// 番組表から予約する（局・開始・長さは番組のもの。画質は既定から選ぶ）
     public init(program: ScheduleProgram, service: any ScheduleService,
                 destination: @escaping @Sendable () async -> RecordDestination = { .internalHDD },
+                targets: [ScheduleTarget] = [],
                 now: @escaping @Sendable () -> Date = Date.init) {
         channels = [program.channel]
         self.service = service
         self.destination = destination
         self.now = now
+        self.targets = targets
+        targetID = Self.currentTargetID(in: targets)
         self.program = program
         channelKey = program.channel.scheduleKey
         start = program.start
         durationMinutes = max(1, Int((Double(program.durationSeconds) / 60).rounded(.up)))
         qualityMode = ScheduleCreationDefaults.qualityMode
     }
+
+    /// 見ている台（局を確かめない台）の鍵
+    private static func currentTargetID(in targets: [ScheduleTarget]) -> String? {
+        (targets.first { $0.receives == nil } ?? targets.first)?.id
+    }
+
+    /// 予約先を選べるか（登録した台が 2 台以上）
+    public var offersTargetChoice: Bool { targets.count > 1 }
+
+    /// 選んだ予約先（選べないときは nil で、`service` に送る）
+    var selectedTarget: ScheduleTarget? { targets.first { $0.id == targetID } }
 
     /// 繰り返しを選べるか（番組表からの予約だけ。手動の予約は nasne に 1 件しか置けず、録画も一覧に載らない）
     public var offersRepeat: Bool { program != nil }
@@ -324,17 +382,33 @@ public final class ScheduleCreationModel {
         return schedule
     }
 
-    /// 録画先を決め、重なる予約を確かめ、無ければ作る。あれば `confirmingConflicts` で止まる
+    /// 送る先（選んだ予約先。選べないときは `service`）
+    private var targetService: any ScheduleService { selectedTarget?.service ?? service }
+
+    /// 予約先がほかの台なら局を受信しているかを確かめ、録画先を決め、重なる予約を確かめ、無ければ作る。
+    /// 重なる予約があれば `confirmingConflicts` で止まる
     public func submit() async {
         guard !phase.isBusy, draft != nil else { return }
         phase = .checking
-        resolvedDestination = await destination()
+        let target = selectedTarget
+        if let receives = target?.receives, let channel {
+            do {
+                guard try await receives(channel) else {
+                    phase = .failed(ErrorText.channelNotReceived, mayHaveCreated: false)
+                    return
+                }
+            } catch {
+                phase = .failed(ErrorText.present(error), mayHaveCreated: false)
+                return
+            }
+        }
+        resolvedDestination = await (target?.destination ?? destination)()
         guard let draft else {
             phase = .editing
             return
         }
         do {
-            let conflicts = try await service.conflicts(for: draft)
+            let conflicts = try await targetService.conflicts(for: draft)
             if conflicts.isEmpty {
                 await create(draft)
             } else {
@@ -364,7 +438,7 @@ public final class ScheduleCreationModel {
     private func create(_ draft: NewRecordSchedule) async {
         phase = .creating
         do {
-            phase = .created(try await service.create(draft))
+            phase = .created(try await targetService.create(draft))
         } catch {
             // 届かなかった・応答が読めなかったときは、nasne に届いて作られていることがある
             let unknown = (error as? NasneError).map { $0.category == .unreachable || $0.category == .parse } ?? true
@@ -476,5 +550,30 @@ public enum ScheduleRepeatText {
             return raw.isEmpty ? nil : "繰り返し \(raw)"
         }
         return repeatMode == .once ? nil : label(repeatMode)
+    }
+}
+
+/// 手動の予約の「局」のメニューの節（放送の種類ごと。1 種類だけなら節に分けない）
+public enum ScheduleChannelSections {
+    /// 放送の種類ごとに、並びを保ったまま分ける（種類は出てきた順）
+    public static func sections(_ channels: [Channel]) -> [(broadcastingType: Int, channels: [Channel])] {
+        var order: [Int] = []
+        var groups: [Int: [Channel]] = [:]
+        for channel in channels {
+            if groups[channel.broadcastingType] == nil { order.append(channel.broadcastingType) }
+            groups[channel.broadcastingType, default: []].append(channel)
+        }
+        return order.map { ($0, groups[$0] ?? []) }
+    }
+
+}
+
+/// 局のメニューの 1 行（予約の局・ライブの局）。地上はリモコンキー、BS は 3 桁のチャンネル番号を前に付ける
+public enum ChannelMenuLabel {
+    public static func text(_ channel: Channel) -> String {
+        if channel.broadcastingType == BroadcastingType.terrestrial {
+            return channel.remoteControlKey.map { "\($0)  \(channel.serviceName)" } ?? channel.serviceName
+        }
+        return "\(channel.channelNumber)  \(channel.serviceName)"
     }
 }

@@ -187,6 +187,8 @@ struct GuideView: View {
     var live: GuideLive?
     /// メニューの頼みを受け取る（mirne mobile で足した。無ければ受け取らない）
     var commandCenter: MainCommandCenter?
+    /// 選べる放送の種類（1 つなら切り替えを出さない。見ている種類は `lineup.broadcastingType`）
+    var bands: [Int] = [BroadcastingType.terrestrial]
     var dismiss: (() -> Void)?
     /// 開いているシート（番組の詳細か、予約の作成。閉じていれば nil）
     @State private var sheet: GuideSheet?
@@ -232,6 +234,7 @@ struct GuideView: View {
             GuideToolbarSlot(height: $toolbarHeight) {
                 GuideToolbar(days: table?.days ?? [], scroll: scroll,
                              moveDay: moveDay(by:), showDay: showDay(_:), showNow: showNow, dismiss: dismiss,
+                             bands: bands, band: Binding(get: { lineup.broadcastingType }, set: { lineup.broadcastingType = $0 }),
                              searchText: $searchText, searchFocused: $searchFocused)
             }
             Divider()
@@ -268,15 +271,15 @@ struct GuideView: View {
         .onAppear {
             if rangeStart == nil { rangeStart = ProgramGuide.day(containing: Date()).start }
         }
-        // 開いたときに局の一覧を読み、番組表を取り直す
-        .task {
+        // 開いたとき・放送の種類を替えたときに局の一覧を読み、番組表を取り直す
+        .task(id: lineup.broadcastingType) {
             await lineup.load()
             async let logos: Void = lineup.loadLogos()
             await guide.refresh()
             await logos
         }
         // 開いていて前面にある間は、版数表を見回り、変わっていたら取り直す（同じなら EPGGet を送らない）
-        .task(id: scenePhase) {
+        .task(id: GuideMonitorKey(scenePhase: scenePhase, broadcastingType: lineup.broadcastingType)) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: ProgramGuideRefreshTiming.checkInterval)
@@ -337,7 +340,8 @@ struct GuideView: View {
         guard let scheduling, let program = ScheduleProgram(station: selection.station, event: selection.event),
               program.isReservable(at: Date()) else { return }
         sheet = .creation(ScheduleCreationModel(program: program, service: scheduling.service,
-                                                destination: { [deviceInfo = scheduling.deviceInfo] in await RecordDestination.preferred(from: deviceInfo) }))
+                                                destination: { [deviceInfo = scheduling.deviceInfo] in await RecordDestination.preferred(from: deviceInfo) },
+                                                targets: scheduling.targets()))
     }
 
     /// 並べる局が無いとき（読み込み中・失敗・テレビの局が無い）
@@ -659,6 +663,12 @@ private struct GuideToolbarSlot<Content: View>: View {
     }
 }
 
+/// 番組表の見回りを回し直す鍵（前面にあるか・見ている放送の種類）
+private struct GuideMonitorKey: Hashable {
+    let scenePhase: ScenePhase
+    let broadcastingType: Int
+}
+
 private struct GuideToolbar: View {
     /// 狭い幅の形（日付の曜日の括弧を省く）
     @Environment(\.usesCompactLayout) private var compact
@@ -668,6 +678,9 @@ private struct GuideToolbar: View {
     let showDay: (Int) -> Void
     let showNow: () -> Void
     let dismiss: (() -> Void)?
+    /// 選べる放送の種類と、見ている種類（2 つ以上のときだけ日付の隣にメニューを出す）
+    let bands: [Int]
+    @Binding var band: Int
     /// 番組の検索の語と、欄に打てる状態か（iOS は帯の右に欄を置く。Mac は窓のタイトルの帯に置くので使わない）
     @Binding var searchText: String
     var searchFocused: FocusState<Bool>.Binding
@@ -758,6 +771,16 @@ private struct GuideToolbar: View {
         .fixedSize()
         // iOS はナビゲーションの帯のボタンと同じ形（OS ごと）
         .barMenuChrome()
+        // 放送の種類（BS を受信している台だけ。日付のメニューと同じ形）
+        if bands.count > 1 {
+            Picker("放送", selection: $band) {
+                ForEach(bands, id: \.self) { Text(GuideBands.label($0)).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            .barMenuChrome()
+        }
     }
 
     /// 右の操作（番組の検索の欄〔iOS〕・「ライブ」「設定」・閉じる。「更新」と更新の時刻は 2026-11-24 に外した。開いている間は版数表を見回って取り直す）
@@ -1120,6 +1143,8 @@ struct GuideScheduling {
     let deviceInfo: any DeviceInfoService
     /// 予約の一覧（主ウィンドウの予約の画面と同じモデル。予約済みの印に使う）
     let schedules: SchedulesModel
+    /// 予約を作るシートの予約先（登録した台）
+    let targets: () -> [ScheduleTarget]
     /// 予約を作った（予約の一覧を読み直す）
     let created: () -> Void
 }

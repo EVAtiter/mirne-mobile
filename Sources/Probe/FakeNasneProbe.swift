@@ -8,8 +8,9 @@ import Network
 // この Mac の 58888（デバイス記述・ContentDirectory）・64210（WebAPI）・64230（SOAP）番で待ち受け、
 // 単体試験の素材（Tests/mirneMobileTests/Fixtures）を返す。アプリの登録の画面で「アドレスで登録」に
 // この Mac の LAN のアドレスを入れると、2 台目の nasne として登録できる（同じ LAN の iPhone・iPad からも）。
-// SSDP には応えない（見つかった nasne の一覧には出ない）。番組表（EPG）・ライブ・再生・書き込みは対象外で、
-// 素材の無い頼みは 404（WebAPI）か SOAP の Fault を返す。素材の中の nasne のアドレスは、頼みの Host のアドレスに置き換える。
+// SSDP には応えない（見つかった nasne の一覧には出ない）。地上の番組表（EPG）・再生・書き込みは対象外で、
+// 素材の無い頼みは 404（WebAPI）か SOAP の Fault を返す。BS は架空の局の一覧・版数表・番組表・ライブの局を返す
+// （`FakeSatelliteGuide`。BS を受信している nasne として、BS の画面を確かめる）。素材の中の nasne のアドレスは、頼みの Host のアドレスに置き換える。
 // 出力は頼みの方法とパス（WebAPI）・アクションの名前（SOAP）・容器の ID（Browse）だけで、相手のアドレスは出さない。
 
 enum FakeNasneCommand {
@@ -122,6 +123,13 @@ final class FakeNasneServer: @unchecked Sendable {
             text = text.replacingOccurrences(of: FakeNasneCommand.fixtureModel, with: "<modelName>\(identity.model)</modelName>")
             return FakeHTTPResponse(status: 200, contentType: "text/xml; charset=\"utf-8\"", body: Data(text.utf8))
         }
+        let dlna = FakeNasneCommand.profile.dlna
+        if request.method == "POST", let objectID = Self.element(FakeNasneCommand.profile.soap.arguments.objectID, in: request.body),
+           let suffix = dlna.liveBandSuffixes[BroadcastingType.bs], objectID == dlna.liveTunerContainer + "/" + suffix {
+            say("Browse \(objectID)（架空の BS の局）")
+            let didl = FakeSatelliteGuide.liveDIDL(host: request.host ?? FakeNasneCommand.fixtureHost, container: objectID)
+            return FakeHTTPResponse(status: 200, contentType: "text/xml; charset=\"utf-8\"", body: Self.browseEnvelope(didl))
+        }
         if request.method == "POST", let objectID = Self.element(FakeNasneCommand.profile.soap.arguments.objectID, in: request.body) {
             // 素材の無い容器（共有フォルダーなど）は空の一覧にする
             let name = "dlna/browse_" + objectID.replacingOccurrences(of: "/", with: "_") + ".xml"
@@ -140,6 +148,7 @@ final class FakeNasneServer: @unchecked Sendable {
             say("POST \(request.path)（通す）")
             return FakeHTTPResponse(status: 200, contentType: "application/json", body: Data(#"{"errorcode": 0}"#.utf8))
         }
+        if let response = satellite(request) { return response }
         let base = "webapi/" + request.path.dropFirst().replacingOccurrences(of: "/", with: "_")
         let withQuery = base + request.query.map { "_\($0.name)\($0.value ?? "")" }.joined()
         for name in [withQuery + ".json", base + ".json"]
@@ -153,6 +162,25 @@ final class FakeNasneServer: @unchecked Sendable {
         }
         say("\(request.method) \(request.path)（素材なし）")
         return .notFound()
+    }
+
+    /// BS の局の一覧・版数表と、番組表（EPGGet。頼まれた局によらず BS の番組を返す）
+    private func satellite(_ request: FakeHTTPRequest) -> FakeHTTPResponse? {
+        let webAPI = FakeNasneCommand.profile.webAPI
+        let band = request.query.first { $0.name == webAPI.parameters.broadcastingType }?.value
+        if band == String(BroadcastingType.bs), request.path == webAPI.channelListGet.path {
+            say("\(request.method) \(request.path)（架空の BS の局）")
+            return FakeHTTPResponse(status: 200, contentType: "application/json", body: FakeSatelliteGuide.channelListJSON())
+        }
+        if band == String(BroadcastingType.bs), request.path == webAPI.epgVersionInfoGet.path {
+            say("\(request.method) \(request.path)（架空の BS の版数表）")
+            return FakeHTTPResponse(status: 200, contentType: "application/octet-stream", body: FakeSatelliteGuide.versionTable())
+        }
+        if request.method == webAPI.epgGet.method, request.path == webAPI.epgGet.path {
+            say("\(request.method) \(request.path)（架空の BS の番組表）")
+            return FakeHTTPResponse(status: 200, contentType: "application/octet-stream", body: FakeSatelliteGuide.epgResponse())
+        }
+        return nil
     }
 
     /// SOAP（XSRS・X_PvrControl）
