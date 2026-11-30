@@ -58,7 +58,9 @@ enum FakeNasneCommand {
         try server.listen(port: ports.dms, handler: server.dms)
         try server.listen(port: ports.webAPI, handler: server.webAPI)
         try server.listen(port: ports.xsrs, handler: server.soap)
-        say("偽の nasne を待ち受けている（\(ports.dms)・\(ports.webAPI)・\(ports.xsrs) 番）。アプリの「アドレスで登録」に、この Mac の LAN のアドレスを入れる。止めるときは Ctrl-C")
+        // ライブの配信の在りか（BS の局の res）は、接続を受けても何も返さない（映らないまま待たせ、ライブを始めるときの時間の上限を確かめる）
+        try server.listenSilently(port: ports.webVideo)
+        say("偽の nasne を待ち受けている（\(ports.dms)・\(ports.webAPI)・\(ports.xsrs) 番。\(ports.webVideo) 番は受けて返さない）。アプリの「アドレスで登録」に、この Mac の LAN のアドレスを入れる。止めるときは Ctrl-C")
         say("本体名 \(identity.name)・型番 \(identity.model)")
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
@@ -109,6 +111,31 @@ final class FakeNasneServer: @unchecked Sendable {
         }
         listener.start(queue: queue)
         listeners.append(listener)
+    }
+
+    /// 接続を受けて読み捨て、何も返さない（応答の来ない配信の代わり）
+    func listenSilently(port: Int) throws {
+        let listener = try NWListener(using: .tcp, on: NWEndpoint.Port(integerLiteral: UInt16(port)))
+        listener.newConnectionHandler = { [queue] connection in
+            connection.start(queue: queue)
+            say("\(port) 番に接続が来た（返さない）")
+            Self.drain(connection)
+        }
+        listener.stateUpdateHandler = { state in
+            if case .failed(let error) = state { fail("\(port) 番で待ち受けられない: \(error)") }
+        }
+        listener.start(queue: queue)
+        listeners.append(listener)
+    }
+
+    private static func drain(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { _, _, complete, error in
+            if complete || error != nil {
+                connection.cancel()
+                return
+            }
+            drain(connection)
+        }
     }
 
     // MARK: - 中身

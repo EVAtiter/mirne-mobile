@@ -510,6 +510,16 @@ public final class PlaybackController: PlaybackService {
     /// 始まったか・詰まったか・戻ったかを見る
     private func watch() {
         guard let session else { return }
+        // ライブが時間内に映らなければ止める（契約していない有料の局など）。受け取った量をログに残し、nasne が何を返したかの手がかりにする
+        if kind == .live, case .starting(let stage) = state, let startedAt,
+           ContinuousClock.now - startedAt > PlaybackTimingPolicy.liveStartLimit {
+            let received = session.receivedSummary
+            log("ライブが \(PlaybackTimingPolicy.liveStartLimit.components.seconds) 秒たっても映らないので止める（応答 \(received.responded ? "あり" : "なし")・"
+                + "受け取った \(received.byteCount) バイト・映像の時刻 \(engine.startPTS == nil ? "なし" : "あり")）")
+            monitor?.cancel()
+            fail(LivePlaybackErrors.noPicture, stage)
+            return
+        }
         if state.isStarting, engine.startPTS != nil {
             // 先読みが溜まるまで時計を止めたまま（溜まるまでは下の「黙っている」の見張りだけ続ける）。
             // 録画を読み終えていれば、それ以上は溜まらないので待たない

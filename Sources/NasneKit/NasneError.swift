@@ -76,9 +76,19 @@ public struct NasneError: Error, Sendable, Equatable, CustomStringConvertible {
     public static let manualScheduleExistsFault = "830"
     /// 予約の数が上限（100 件）のときの Fault（torne mobile HB §74.7）
     public static let scheduleLimitFault = "836"
+    /// 予約の作成で、契約していない有料の局だったときの Fault（2026-11-30。SIE 製の nasne で、契約していない B-CAS カードの台に
+    /// BS の有料の局を予約して返った。ほかのクライアントでも同じ条件で返った）。
+    /// ほかの操作で返ったときの意味は分からないので、コードだけでは鍵を分けず、予約の作成のときだけ `notContracted` に直す
+    public static let notContractedFault = "831"
     /// 保護した録画を消そうとしたときの Fault（`X_DeleteTitle`。torne mobile HB 1.4.4 が SIE 製で測った）。
     /// ほかの操作で返ったときの意味は分からないので、コードだけでは鍵を分けず、録画の削除のときだけ `titleProtected` に直す
     public static let titleProtectedFault = "877"
+
+    /// 予約の作成で、契約していない有料の局だったとき
+    public static func notContracted(from fault: NasneError) -> NasneError {
+        NasneError(category: fault.category, code: fault.code, source: fault.source, retryable: false,
+                   messageKey: "error.notContracted", detail: fault.detail)
+    }
 
     /// 録画の削除で、保護した録画だったとき
     public static func titleProtected(from fault: NasneError) -> NasneError {

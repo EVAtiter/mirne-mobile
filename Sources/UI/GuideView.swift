@@ -286,8 +286,9 @@ struct GuideView: View {
                 await guide.refreshQuietly()
             }
         }
-        // ライブで見られる局を知る（Browse だけ。チューナーは動かない）
-        .task { await live?.model.load() }
+        // ライブで見られる局を知る（Browse だけ。チューナーは動かない）。放送の種類を替えたときも読む
+        // （開いた時点では BS を受信しているかがまだ分からず地上だけを読むので、BS に替えたら BS の帯域を読み足す。読み終えていれば何もしない）
+        .task(id: lineup.broadcastingType) { await live?.model.load() }
         // 予約済みの印のために予約の一覧を読む（まだ読んでいなければ。作った・変えた・消した後は主ウィンドウの予約のモデルが読み直す）
         .task {
             if let model = scheduling?.schedules, model.schedules == .idle { await model.reload() }

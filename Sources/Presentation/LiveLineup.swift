@@ -301,6 +301,11 @@ public final class LiveModel {
     /// 番組表の局をライブで見られるか
     public func availability(of channel: Channel) -> LiveAvailability {
         guard channels.value != nil, liveChannels.value != nil else { return .unknown }
+        // BS の局は、BS の局の一覧とライブの BS の帯域を読むまで分からない（番組表を開いた時点では、BS を受信しているかがまだ分からず
+        // 地上だけを読む。読む前に「一覧に無い」と灰色にしていた。2026-11-30）
+        if channel.broadcastingType == BroadcastingType.bs, !liveIncludesBS || bsChannelCatalog?.channels.value == nil {
+            return .unknown
+        }
         guard let station = station(LiveStationKey(channel)) else { return .unavailable(LiveText.notInLiveList) }
         return station.unavailableReason.map(LiveAvailability.unavailable) ?? .available
     }
@@ -345,8 +350,9 @@ public final class LiveModel {
                     Self.logger.error("ライブの局（BS）を読めない: \(NasneDiagnostics.summary(error), privacy: .public)")
                 }
             }
-            liveChannels = .loaded(live)
+            // 先に印を立てる（`liveChannels` が変わって画面が読み直したときに、BS を読んだかが分かっているように）
             liveIncludesBS = includesBS
+            liveChannels = .loaded(live)
             Self.logger.info("ライブの局: \(live.count, privacy: .public) 件")
         } catch {
             Self.logger.error("ライブの局を読めない: \(NasneDiagnostics.summary(error), privacy: .public)")

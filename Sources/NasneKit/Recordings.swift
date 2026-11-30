@@ -634,10 +634,16 @@ public struct RecordingCatalogService: Sendable {
         return try XSRSItem.parseDocument(result, source: source).map { try RecordSchedule(item: $0, source: source, vocabulary: profile.xsrs) }
     }
 
-    /// 予約を作る。自動で再試行しない（届かなくても、作られていることがある）
+    /// 予約を作る。自動で再試行しない（届かなくても、作られていることがある）。
+    /// 契約していない有料の局なら nasne は Fault 831 で断るので、その誤りは契約の文言の鍵に直す
     public func create(_ schedule: NewRecordSchedule) async throws -> String {
         let action = actions.createRecordSchedule
-        let response = try await call(action, [(names.elements, profile.xsrs.document(for: schedule))])
+        let response: SOAPResponse
+        do {
+            response = try await call(action, [(names.elements, profile.xsrs.document(for: schedule))])
+        } catch let error as NasneError where error.category == .soapFault && error.code == NasneError.notContractedFault {
+            throw NasneError.notContracted(from: error)
+        }
         guard let raw = response.values[names.recordScheduleID], !raw.isEmpty else {
             throw NasneError.parse("soap:\(action.name)", "\(names.recordScheduleID) が無い")
         }

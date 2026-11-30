@@ -24,6 +24,12 @@ public enum LivePlaybackErrors {
                           detail: "HTTP \(inUseStatus)")
     }
 
+    /// ライブを始めてから `PlaybackTimingPolicy.liveStartLimit` たっても映らなかった。
+    /// 契約していない有料の局では「受信の開始」のまま進まなかった（2026-11-30。nasne が何を返しているかは未確認）
+    public static var noPicture: NasneError {
+        NasneError(category: .http, source: "playback:live", messageKey: "error.liveNoPicture", detail: "no picture within the start limit")
+    }
+
     /// 受信の途中で nasne が配信を終えた（ライブには終わりが無いので、録画の開始などで nasne が止めた見込み）
     public static var stopped: NasneError {
         NasneError(category: .http, source: "playback:live", messageKey: "error.liveStopped", detail: "the live stream ended")
@@ -34,6 +40,10 @@ public enum LivePlaybackErrors {
 public enum PlaybackTimingPolicy {
     /// 上流がこれだけ黙ったら（受信を待っている間だけ数える）、分類付きで終える
     public static let silenceLimit: Duration = .seconds(30)
+    /// ライブを頼んでからこれだけたっても映らなければ、止めて理由を出す。
+    /// 契約していない有料の局を選ぶと「受信の開始」のまま止まり続けた（2026-11-30）。ふつうの局は 1〜2 秒で映る。
+    /// HEAD と GET の頼み直し（511・512。合わせて最大 7 秒）より長くする
+    static let liveStartLimit: Duration = .seconds(15)
     /// 先読みがこれより少なくなったら、時計を止めて待つ（90 kHz。0.2 秒）
     static let stallBelow: Int64 = 18_000
     /// 待っている間、先読みがこれだけ溜まったら再開する（90 kHz。1.5 秒）

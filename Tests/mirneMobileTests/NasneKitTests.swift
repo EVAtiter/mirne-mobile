@@ -582,6 +582,25 @@ struct RecordingCatalogTests {
         #expect(error?.code == "402")
     }
 
+    @Test("予約の作成の Fault 831 は契約の文言にする。ほかの操作の 831 は今のまま")
+    func createNotContracted() async throws {
+        let fault831 = Data(String(decoding: NasneFixture.data("soap/conflict_fault.xml"), as: UTF8.self)
+            .replacingOccurrences(of: "<errorCode>402</errorCode>", with: "<errorCode>831</errorCode>").utf8)
+        let http = MockHTTP()
+        let catalog = RecordingCatalogService(soap: SOAPTransport(client: http), device: NasneDevice.direct(host: NasneFixture.host))
+        http.reply("/XSRS", method: "POST", status: 500, body: fault831)
+        let schedule = NewRecordSchedule(start: Date(timeIntervalSince1970: 1_800_000_000), durationSeconds: 1800,
+                                         channel: ScheduleChannel(broadcastingType: 2, channelType: 2, serviceID: 0x4010),
+                                         networkID: 0x7E01, eventID: 0x1A2B)
+        let refused = await #expect(throws: NasneError.self) { try await catalog.create(schedule) }
+        #expect(refused?.messageKey == "error.notContracted")
+        #expect(refused?.code == "831")
+        #expect(ErrorText.present(try #require(refused)).title == "この局は予約できません")
+
+        let other = await #expect(throws: NasneError.self) { try await catalog.schedules() }
+        #expect(other?.messageKey == "error.soapFault")
+    }
+
     @Test("録画の削除の Fault 877 は保護の文言にする。ほかの操作の 877 と、削除のほかの Fault は今のまま")
     func deleteProtectedTitle() async throws {
         let fault877 = Data(String(decoding: NasneFixture.data("soap/conflict_fault.xml"), as: UTF8.self)

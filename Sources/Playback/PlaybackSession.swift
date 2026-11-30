@@ -57,6 +57,10 @@ final class PlaybackSession: @unchecked Sendable {
         /// 受信を待ち始めた時刻（受け取ったら nil。黙っている時間を数える）
         var waitingSince: ContinuousClock.Instant?
         var finished = false
+        /// 配信の応答を受け取ったか（受け取る前に止まったのか、受け取ったのに映らないのかを分ける）
+        var responded = false
+        /// 受け取った配信のバイト数（暗号のまま）
+        var receivedBytes = 0
     }
 
     init(url: URL, startSeconds: Double, reusing: PlaybackAuthentication? = nil, credentialStore: any DTCPCredentialStore,
@@ -78,6 +82,11 @@ final class PlaybackSession: @unchecked Sendable {
     }
 
     var isFinished: Bool { state.withLock { $0.finished } }
+
+    /// 配信の応答を受け取ったか・受け取ったバイト数（映らないまま止めるときのログに出す）
+    var receivedSummary: (responded: Bool, byteCount: Int) {
+        state.withLock { ($0.responded, $0.receivedBytes) }
+    }
 
     func run() {
         task = Task.detached { [self] in await self.pipeline() }
@@ -127,6 +136,7 @@ final class PlaybackSession: @unchecked Sendable {
                 await report(.seekStart(start))
             }
             let keySource = authentication.keySource
+            state.withLock { $0.responded = true }
 
             stage = .receiving
             let decryptor = PCPDecryptor(keyForLabel: { try await keySource.key(for: $0) }, onHeader: { _ in })
@@ -135,7 +145,10 @@ final class PlaybackSession: @unchecked Sendable {
             while true {
                 state.withLock { $0.waitingSince = .now }
                 guard let chunk = try await iterator.next() else { break }
-                state.withLock { $0.waitingSince = nil }
+                state.withLock {
+                    $0.waitingSince = nil
+                    $0.receivedBytes += chunk.count
+                }
                 body.consumed(chunk.count)
                 for plain in try await decryptor.add(chunk) { try await feeder.feed(plain) }
                 try Task.checkCancellation()

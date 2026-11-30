@@ -404,6 +404,17 @@ struct LiveBSTests {
         #expect(model.availability(of: bs[0]) == .available)
     }
 
+    @Test("BS の帯域を読む前は、BS の局を「分からない」にする（灰色にせず、押してから読む）")
+    func bsUnknownBeforeLoading() async {
+        var receives = false
+        let (model, _) = model(receives: { receives })
+        await model.load()
+        receives = true
+        #expect(model.availability(of: bs[0]) == .unknown)
+        await model.load()
+        #expect(model.availability(of: bs[0]) == .available)
+    }
+
     @Test("↑↓ は BS の中で回る（地上へ出ない）")
     func stepWithinBand() async {
         let (model, _) = model(receives: { true })
