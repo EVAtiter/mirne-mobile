@@ -55,6 +55,13 @@ final class ViewerWindowController {
         isAlwaysOnTop.toggle()
     }
 
+    /// 全画面を切り替える（表示のメニューの項目。F キーと右上のボタン・ダブルクリックは ViewerView が同じことをする）
+    func toggleFullScreen() {
+        guard let window else { return }
+        ViewerView.allowFullScreen(window)
+        window.toggleFullScreen(nil)
+    }
+
     /// 標準の大きさに戻せるか（窓が開いていて、全画面でない）
     var canResetSize: Bool {
         guard let window else { return false }

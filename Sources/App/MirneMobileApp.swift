@@ -19,7 +19,7 @@ struct MirneMobileApp: App {
         .defaultSize(MainWindowLayout.defaultSize)
 
         // 視聴ウィンドウ（映像だけ・操作部の重ね出し・16:9・全画面）
-        Window("再生", id: ViewerWindowID.main) {
+        Window(WindowMenuWording.viewer, id: ViewerWindowID.main) {
             ViewerView()
                 .environment(environment)
                 // 全画面を許す。ただしこれだけでは窓が「補助の窓」のままで全画面に入れなかったので、
@@ -31,7 +31,7 @@ struct MirneMobileApp: App {
         // 異常終了の後に起動すると、macOS の窓の復元が何も再生していない視聴ウィンドウを開いていた（2026-11-22）。
         // 視聴ウィンドウは再生を始めたときに開くものなので、復元しない
         .restorationBehavior(.disabled)
-        .commands { AppCommands(environment: environment) }
+        .commands { AppCommands(environment: environment, windowList: delegate.windowList) }
 
         // メディア（共有フォルダー）の写真。開いたフォルダーの写真ごとに 1 つ（動画・音楽は「再生」の窓を共有する）
         WindowGroup("写真", id: MediaPhotoWindowID.main, for: MediaPhotoAlbum.self) { $album in

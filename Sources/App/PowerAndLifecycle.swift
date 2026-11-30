@@ -84,6 +84,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let logger = Logger(subsystem: AppLog.subsystem, category: "power")
     private var terminating = false
     private var replied = false
+    /// 自前のウインドウのメニューの窓の一覧
+    let windowList = WindowListModel()
+    /// macOS のウインドウのメニューを外し続ける
+    private let windowsMenuRemover = SystemWindowsMenuRemover()
+
+    override init() {
+        // 表示のメニューに macOS が自動で足す「フルスクリーンにする」（🌐F）を外す。代わりに F の項目を置く（AppCommands）。
+        // applicationWillFinishLaunching で置いたのでは遅く、項目が残った
+        UserDefaults.standard.register(defaults: [FullScreenMenuDefaults.automaticItemKey: false])
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        windowsMenuRemover.start()
+        windowList.start()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let environment = environment
@@ -115,4 +131,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         sender.reply(toApplicationShouldTerminate: true)
     }
+}
+
+/// 表示のメニューの全画面の項目の決まり
+enum FullScreenMenuDefaults {
+    /// AppKit が「フルスクリーンにする」を表示のメニューに自動で足すかの設定（false で足さない）
+    static let automaticItemKey = "NSFullScreenMenuItemEverywhere"
 }

@@ -5,12 +5,13 @@ import SwiftUI
 // SwiftUI の `.commands` で、mirne mobile・ファイル・編集・コントロール・表示・ウインドウ・ヘルプの 7 つを作る。
 // 主ウインドウの操作（設定・マニュアル予約・削除・検索・更新・番組表の「現在」）は `MainCommandCenter` に頼みを置き、
 // 画面がそれを受け取って行う（画面を開いていなければ、切り替えてから受け取る）。
-// 文字だけのキー（スペース・Q・S・A・C・M・T）の項目は、視聴ウインドウが前にあるときだけ有効にする
+// 文字だけのキー（スペース・Q・S・A・C・M・T・F）の項目は、視聴ウインドウが前にあるときだけ有効にする
 // （主ウインドウの検索欄に打った文字をメニューが横取りしないため。視聴ウインドウは `FocusedValues.viewerIsKey` を置く）
 
 /// アプリのメニュー
 struct AppCommands: Commands {
     let environment: AppEnvironment
+    let windowList: WindowListModel
 
     var body: some Commands {
         // mirne mobile：設定…（⌘,。ツールバーの「設定」と同じく主ウインドウのシート）
@@ -27,17 +28,25 @@ struct AppCommands: Commands {
             MainCommandButton(environment: environment, title: "検索", request: .searchRecordings, section: .recordings)
                 .keyboardShortcut("f", modifiers: .command)
         }
-        // コントロール（視聴の操作。mirne の「チャンネル」と「音声」を 1 つにまとめた）
+        // コントロール：見始める項目（ライブで見る・選んだ録画の再生。主ウインドウから使う）と、
+        // 視聴の操作（mirne の「チャンネル」と「音声」を 1 つにまとめた。視聴ウインドウが前にあるときだけ）
         CommandMenu("コントロール") {
+            PlaybackStartMenuItems(environment: environment)
+            Divider()
             ControlMenuItems(environment: environment)
         }
         // 表示：画面の切り替え・更新・番組表の「現在」・録画一覧の並べ方・文字の大きさ
         CommandGroup(before: .toolbar) {
             ViewMenuItems(environment: environment)
         }
-        // ウインドウ：標準の大きさに戻す・常に最前面（視聴ウインドウ）。窓の一覧は macOS が足す
-        CommandGroup(after: .windowSize) {
-            WindowMenuItems(environment: environment)
+        // ウインドウ：macOS のウインドウのメニューは外し（SystemWindowsMenuRemover）、このアプリに関わる項目だけの
+        // メニューを代わりに置く。しまう・標準の大きさに戻す・常に最前面（視聴ウインドウ）・窓の一覧。
+        // SwiftUI の項目（しまう・拡大/縮小・すべてを手前に移動・窓の一覧）は外すメニューの中にあるが、⌘M が重ならないよう空にする
+        CommandGroup(replacing: .windowSize) {}
+        CommandGroup(replacing: .windowArrangement) {}
+        CommandGroup(replacing: .windowList) {}
+        CommandMenu(WindowMenuWording.title) {
+            WindowMenuItems(environment: environment, windowList: windowList)
         }
         // ヘルプ：ヘルプの本は無いので項目を外す（macOS の検索の欄は残る）
         CommandGroup(replacing: .help) {}
@@ -68,34 +77,9 @@ private struct MainCommandButton: View {
 
 private struct FileMenuItems: View {
     let environment: AppEnvironment
-    @Environment(\.openWindow) private var openWindow
     @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
 
     var body: some View {
-        Button("ライブで見る") {
-            openWindow(id: ViewerWindowID.main)
-            Task { await environment.startLive() }
-        }
-        .keyboardShortcut("l", modifiers: .command)
-        .disabled(environment.live == nil || !environment.isNasneOnline)
-
-        // 選んだ録画の再生（名前は一覧の下の欄のボタンと同じ）
-        let actions = playActions
-        if actions.isEmpty {
-            Button("再生") {}
-                .keyboardShortcut("o", modifiers: .command)
-                .disabled(true)
-        } else {
-            ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
-                if index == 0 {
-                    Button(action.label) { play(action) }.keyboardShortcut("o", modifiers: .command)
-                } else {
-                    Button(action.label) { play(action) }
-                }
-            }
-        }
-
-        Divider()
         // 局の一覧は予約の画面が開いたときに読むので、ここでは登録していれば押せる（読めなければ画面がシートを出さない）
         if ManualScheduleLabel.isOffered {
             MainCommandButton(environment: environment, title: ManualScheduleLabel.title + "…", request: .newSchedule, section: .schedules)
@@ -121,6 +105,45 @@ private struct FileMenuItems: View {
         }
     }
 
+    private var canDeleteRecording: Bool {
+        guard !environment.mainCommands.isSearchFieldFocused,
+              let model = environment.mainCommands.recordings, let title = model.selectedTitle else { return false }
+        return model.deletionBlocker(title) == nil
+    }
+}
+
+// MARK: - コントロール
+
+/// 見始める項目（コントロールの頭。主ウインドウから使うので、視聴ウインドウが前になくても押せる）
+private struct PlaybackStartMenuItems: View {
+    let environment: AppEnvironment
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("ライブで見る") {
+            openWindow(id: ViewerWindowID.main)
+            Task { await environment.startLive() }
+        }
+        .keyboardShortcut("l", modifiers: .command)
+        .disabled(environment.live == nil || !environment.isNasneOnline)
+
+        // 選んだ録画の再生（名前は一覧の下の欄のボタンと同じ）
+        let actions = playActions
+        if actions.isEmpty {
+            Button("再生") {}
+                .keyboardShortcut("o", modifiers: .command)
+                .disabled(true)
+        } else {
+            ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
+                if index == 0 {
+                    Button(action.label) { play(action) }.keyboardShortcut("o", modifiers: .command)
+                } else {
+                    Button(action.label) { play(action) }
+                }
+            }
+        }
+    }
+
     /// 選んだ録画の再生のボタン（一覧の下の欄と同じ。押せなければ空）
     private var playActions: [RecordingPlayAction] {
         guard let model = environment.mainCommands.recordings, let title = model.selectedTitle else { return [] }
@@ -131,12 +154,6 @@ private struct FileMenuItems: View {
         return actions + (fromStart.map { [$0] } ?? [])
     }
 
-    private var canDeleteRecording: Bool {
-        guard !environment.mainCommands.isSearchFieldFocused,
-              let model = environment.mainCommands.recordings, let title = model.selectedTitle else { return false }
-        return model.deletionBlocker(title) == nil
-    }
-
     private func play(_ action: RecordingPlayAction) {
         guard let model = environment.mainCommands.recordings, let title = model.selectedTitle,
               model.canPlay, !environment.playback.state.isStarting else { return }
@@ -145,8 +162,7 @@ private struct FileMenuItems: View {
     }
 }
 
-// MARK: - コントロール
-
+/// 視聴の操作（視聴ウインドウが前にあるときだけ）
 private struct ControlMenuItems: View {
     let environment: AppEnvironment
     @FocusedValue(\.viewerIsKey) private var viewerIsKey
@@ -248,6 +264,7 @@ private struct ViewMenuItems: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
     @AppStorage(MainWindowSettingsKey.textSize) private var textSize = MainTextSize.initial.rawValue
+    @FocusedValue(\.viewerIsKey) private var viewerIsKey
 
     var body: some View {
         let registered = environment.services != nil
@@ -283,6 +300,12 @@ private struct ViewMenuItems: View {
             .keyboardShortcut("-", modifiers: .command)
             .disabled(!registered || textSize == MainTextSize.standard.rawValue)
         Divider()
+        // 全画面（F。視聴ウインドウが前にあるときだけ）。macOS が自動で足す「フルスクリーンにする」は外し
+        // （AppDelegate の FullScreenMenuDefaults）、代わりにこの項目を置く
+        let window = environment.viewerWindow
+        Button(window.isFullScreen ? "フルスクリーンを解除" : "フルスクリーンにする") { window.toggleFullScreen() }
+            .keyboardShortcut(KeyEquivalent(Character(ViewerKeys.fullScreen)), modifiers: [])
+            .disabled(viewerIsKey != true)
     }
 }
 
@@ -290,10 +313,13 @@ private struct ViewMenuItems: View {
 
 private struct WindowMenuItems: View {
     let environment: AppEnvironment
+    let windowList: WindowListModel
     @FocusedValue(\.viewerIsKey) private var viewerIsKey
 
     var body: some View {
         let window = environment.viewerWindow
+        Button("しまう") { windowList.miniaturizeKeyWindow() }
+            .keyboardShortcut("m", modifiers: .command)
         Divider()
         Button("標準の大きさに戻す") { window.resetSize() }
             .keyboardShortcut("0", modifiers: .command)
@@ -301,7 +327,21 @@ private struct WindowMenuItems: View {
         Toggle("常に最前面", isOn: Binding(get: { window.isAlwaysOnTop }, set: { _ in window.toggleAlwaysOnTop() }))
             .keyboardShortcut("t", modifiers: [])
             .disabled(viewerIsKey != true || window.isFullScreen)
+        // 窓の一覧（前にある窓に印。押すと前に出す）
+        if !windowList.entries.isEmpty {
+            Divider()
+            ForEach(windowList.entries) { entry in
+                Toggle(entry.title, isOn: Binding(get: { entry.isKey }, set: { _ in windowList.bringToFront(entry) }))
+            }
+        }
     }
+}
+
+/// 自前のウインドウのメニューの言葉
+enum WindowMenuWording {
+    static let title = "ウインドウ"
+    /// 視聴ウインドウの名前（場面の名前と同じ）
+    static let viewer = "再生"
 }
 
 /// 主ウインドウの場面の ID
