@@ -358,6 +358,12 @@ public final class PlaybackController: PlaybackService {
         generation += 1
         let requested = generation
         requestedSeconds = seconds
+        // 前の受信の見張りは、ここで止める。状態はもう新しい再生の「始めている」なのに、前の受信を止め終えるまで
+        // 前の見張りが前の受信と前の始めた時刻で判定し続け、局を替えた瞬間に「15 秒たっても映らない」と止めたり
+        // （前の局を 15 秒以上見ていたとき）、前の受信の映像で「始まった」と見なしたりした（2026-12-01）
+        monitor?.cancel()
+        monitor = nil
+        startedAt = nil
         enqueue { [weak self] in
             await self?.stopSession()
             guard let self, generation == requested else { return }
@@ -426,6 +432,8 @@ public final class PlaybackController: PlaybackService {
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: self?.monitorInterval ?? PlaybackTimingPolicy.monitorInterval)
+                // 待っている間に止めたなら見ない（止めると待ちがすぐ戻るので、見ると止めた後の状態を前の受信で判定する）
+                guard !Task.isCancelled else { return }
                 self?.watch()
             }
         }

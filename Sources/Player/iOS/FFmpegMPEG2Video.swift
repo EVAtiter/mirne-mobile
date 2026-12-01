@@ -38,6 +38,9 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
     public var skippedLeadingB: Int { gate.skippedLeadingB }
     public var damagedPictures: Int { gate.damagedPictures }
     public private(set) var decodeErrors = 0
+    /// ピクチャの形の数（診断用。`takePictureSummary` で出して数え直す）
+    private let censusLock = NSLock()
+    private var census = MPEG2PictureCensus()
 
     public init(onFrame: @escaping FrameHandler) {
         self.onFrame = onFrame
@@ -57,9 +60,20 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
             logger.info("シーケンスが変わった: \(newSequence.width, privacy: .public)×\(newSequence.height, privacy: .public)")
             rebuild(for: newSequence)
         }
+        if let picture = scanned.picture {
+            censusLock.withLock { census.count(picture, pictureCount: scanned.pictureCount) }
+        }
         guard let picture = scanned.picture, let sequence else { return }
         guard gate.admit(picture, hasSequenceHeader: scanned.sequence != nil, damaged: damaged) else { return }
         submit(payload, pts: pts, sequence: sequence, picture: picture)
+    }
+
+    /// これまでに数えたピクチャの形を 1 行にして、数え直す（何も数えていなければ nil）
+    public func takePictureSummary() -> String? {
+        censusLock.withLock {
+            defer { census = MPEG2PictureCensus() }
+            return census.summary(decodeErrors: decodeErrors)
+        }
     }
 
     /// 選局し直したときなど、復号途中のものを捨てて最初の I から始め直す

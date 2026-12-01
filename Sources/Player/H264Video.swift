@@ -23,6 +23,12 @@ public protocol VideoDecoding: AnyObject, Sendable {
     var damagedPictures: Int { get }
     /// 最初のランダムアクセスの点より前で捨てたピクチャの数
     var skippedBeforeIntra: Int { get }
+    /// これまでに数えたピクチャの形を 1 行にして、数え直す（診断用。数えない復号器は nil）
+    func takePictureSummary() -> String?
+}
+
+extension VideoDecoding {
+    public func takePictureSummary() -> String? { nil }
 }
 
 extension MPEG2VideoDecoder: VideoDecoding {}

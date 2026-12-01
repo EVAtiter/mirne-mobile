@@ -50,6 +50,50 @@ public struct MPEG2PictureInfo: Sendable, Equatable {
     public var progressiveFrame = false
 }
 
+/// 映像の PES とピクチャの形の数（診断用。再生ごとに数え、止めたときに 1 行で出す）。
+///
+/// BS の DR で動きの大きい場面が滑らかでないと報告があり（2026-12-01・Mac）、地上波には無い形
+/// （フィールド構造のピクチャ・1 つの PES に 2 ピクチャ）が BS にあるかを確かめるために数える。
+/// 数えるのは各 PES の最初のピクチャの見出しだけ（`MPEG2Parser.scan` が読むもの）
+struct MPEG2PictureCensus: Sendable {
+    private var pes = 0
+    private var multiPicturePES = 0
+    private var topFieldPictures = 0
+    private var bottomFieldPictures = 0
+    private var framePictures = 0
+    private var topFieldFirst = 0
+    private var progressiveFrames = 0
+    private var repeatFirstField = 0
+
+    /// picture_structure の値（ISO/IEC 13818-2）
+    private enum Structure {
+        static let topField: UInt8 = 1
+        static let bottomField: UInt8 = 2
+    }
+
+    mutating func count(_ picture: MPEG2PictureInfo, pictureCount: Int) {
+        pes += 1
+        if pictureCount > 1 { multiPicturePES += 1 }
+        switch picture.pictureStructure {
+        case Structure.topField: topFieldPictures += 1
+        case Structure.bottomField: bottomFieldPictures += 1
+        default:
+            framePictures += 1
+            if picture.topFieldFirst { topFieldFirst += 1 }
+        }
+        if picture.progressiveFrame { progressiveFrames += 1 }
+        if picture.repeatFirstField { repeatFirstField += 1 }
+    }
+
+    /// 1 つも数えていなければ nil
+    func summary(decodeErrors: Int) -> String? {
+        guard pes > 0 else { return nil }
+        return "PES \(pes)（2 ピクチャ以上 \(multiPicturePES)）・フィールド構造 上 \(topFieldPictures)・下 \(bottomFieldPictures)・"
+            + "フレーム構造 \(framePictures)（上が先 \(topFieldFirst)）・プログレッシブ \(progressiveFrames)・RFF \(repeatFirstField)・"
+            + "復号の失敗 \(decodeErrors)"
+    }
+}
+
 /// PES の中身を走査して、シーケンスとピクチャの情報を拾う。
 ///
 /// 地上デジタル放送の映像の PES は 1 ピクチャずつ（ARIB の運用）なので、最初のピクチャだけを見る。
@@ -170,6 +214,9 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
     private var sequence: MPEG2Sequence?
     private var gate = MPEG2PictureGate()
     private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
+    /// ピクチャの形の数（診断用。`takePictureSummary` で出して数え直す）
+    private let censusLock = NSLock()
+    private var census = MPEG2PictureCensus()
 
     /// 復号に出したフレームのメタデータ。VideoToolbox には番号だけを渡し、コールバックで引き当てる
     /// （同期的に失敗したときにコールバックが呼ばれるかどうかに依存しないため）
@@ -205,9 +252,20 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
             logger.info("シーケンスが変わった: \(newSequence.width, privacy: .public)×\(newSequence.height, privacy: .public)")
             rebuildSession(for: newSequence)
         }
+        if let picture = scanned.picture {
+            censusLock.withLock { census.count(picture, pictureCount: scanned.pictureCount) }
+        }
         guard let picture = scanned.picture, let sequence else { return }
         guard gate.admit(picture, hasSequenceHeader: scanned.sequence != nil, damaged: damaged) else { return }
         submit(payload, pts: pts, dts: dts, sequence: sequence, picture: picture)
+    }
+
+    /// これまでに数えたピクチャの形を 1 行にして、数え直す（何も数えていなければ nil）
+    public func takePictureSummary() -> String? {
+        censusLock.withLock {
+            defer { census = MPEG2PictureCensus() }
+            return census.summary(decodeErrors: decodeErrors)
+        }
     }
 
     /// 選局し直したときなど、復号途中のものを捨てて最初の I から始め直す

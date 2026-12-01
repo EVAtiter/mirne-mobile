@@ -145,6 +145,20 @@ let testAuthority = [hexBytes(V.katAuthPub)]
                                       nonce: [UInt8](repeating: 0, count: 8))
         }
     }
+
+    @Test("対応していない E-EMI は、その値をコードに添える（診断と画面に出す）")
+    func unknownModeCarriesItsValue() {
+        do {
+            _ = try DTCPContentKey.derive(exchangeKey: [UInt8](repeating: 0, count: 12), encryptionMode: 0x0,
+                                          nonce: [UInt8](repeating: 0, count: 8))
+            Issue.record("投げなかった")
+        } catch let error as DTCPError {
+            #expect(error.category == .validation)
+            #expect(error.code == "E-EMI 0x0")
+        } catch {
+            Issue.record("DTCPError でない: \(error)")
+        }
+    }
 }
 
 @Suite struct DTCPCredentialTests {

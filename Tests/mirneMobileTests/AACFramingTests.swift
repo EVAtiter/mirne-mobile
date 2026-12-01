@@ -86,6 +86,37 @@ struct AACFramingTests {
         #expect(times == (0..<25).map { 90_000 + Int64($0) * 1920 })
     }
 
+    @Test("どのフレームも次の PES へまたがるとき、始まった PES の PTS を付ける（途中から受信しても鳴る）")
+    func usesPTSOfPESWhereFrameStarted() {
+        // BS の 5.1ch の形：PES の区切りがいつもフレームの途中にあり、どのフレームも次の PES で読み終わる。
+        // 各 PES の PTS は、その PES の中で始まるフレームの時刻。受信はフレームの途中から始まる
+        let decoder = AACDecoder()
+        let bytes = StereoSample.adts
+        var starts: [Int] = []
+        var offset = 0
+        while offset + 7 <= bytes.count {
+            starts.append(offset)
+            offset += Int(bytes[offset + 3] & 0x03) << 11 | Int(bytes[offset + 4]) << 3 | Int(bytes[offset + 5]) >> 5
+        }
+        #expect(starts.count == 25)
+        let cut = 50
+        let base: Int64 = 90_000
+        var buffers: [CMSampleBuffer] = []
+        for index in 0..<starts.count {
+            let from = starts[index] + cut
+            let to = index + 1 < starts.count ? starts[index + 1] + cut : bytes.count
+            // index 番目の PES の中で始まるのは index + 1 番目のフレーム（最後の PES の中では始まらない）
+            let pts: Int64? = index + 1 < starts.count ? base + Int64(index + 1) * 1920 : nil
+            buffers += decoder.decode(bytes.subdata(in: from..<to), pts: pts)
+        }
+        #expect(decoder.failures == 0)
+        #expect(decoder.untimedFrames == 0)
+        // 最初のフレームは頭が無いので読めず、2 番目からの 24 フレーム
+        #expect(buffers.count == 24)
+        let times = buffers.map { Int64($0.presentationTimeStamp.seconds * 90_000 + 0.5) }
+        #expect(times == (1..<25).map { base + Int64($0) * 1920 })
+    }
+
     @Test("頭が同期語でない PES は同期語を探し直し、時刻の分からないフレームは捨てる")
     func resynchronizes() {
         let decoder = AACDecoder()

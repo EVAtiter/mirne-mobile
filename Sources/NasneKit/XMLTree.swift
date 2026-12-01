@@ -83,7 +83,13 @@ public enum XMLTree {
         parser.delegate = builder
         guard parser.parse(), let root = builder.root else {
             let reason = parser.parserError.map { String(describing: $0) } ?? "根の要素が無い"
-            throw NasneError.parse(source, "XML として読めない：\(reason)")
+            var error = NasneError.parse(source, "XML として読めない：\(reason)")
+            // 診断に出すのは XMLParser の誤りの番号と、読めなくなった行・桁だけ（中身は出さない）。
+            // 番組名などが入る一覧が読めなかったとき、どの種類の誤りかを手がかりにする（2026-12-01）
+            if let parserError = parser.parserError as NSError? {
+                error.code = "xml \(parserError.code)・\(parser.lineNumber) 行 \(parser.columnNumber) 桁"
+            }
+            throw error
         }
         return root
     }

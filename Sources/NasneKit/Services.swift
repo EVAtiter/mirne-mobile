@@ -182,17 +182,40 @@ public struct DeviceSetupServices: Sendable {
         let describer = DeviceDescriber(client: client, profile: profile)
         let ssdp = SSDPDiscoveryService(client: client)
         let scan = SubnetScanDiscoveryService(client: scanClient, describeClient: client, profile: profile)
+        // アドレスの変化への追従で使う探し方（SSDP を送れないときは SSDP を飛ばす）
+        let ssdpSearch: (@Sendable (String) async throws -> [NasneDevice])?
+        if usesSSDP {
+            ssdpSearch = { @Sendable (udn: String) async throws -> [NasneDevice] in try await ssdp.discover(udn: udn) }
+        } else {
+            ssdpSearch = nil
+        }
+        let scanSearch: @Sendable () async throws -> [NasneDevice] = { try await scan.discover() }
         return DeviceSetupServices(
             discovery: usesSSDP ? [ssdp, scan] : [scan],
             describe: { try await describer.describe(host: $0) },
             registration: WebAPIRegistrationService(client: client),
             relocate: { udn in
-                if usesSSDP { return try await ssdp.discover(udn: udn).first }
-                // SSDP を送れない（iPad）ときは /24 を走査して、記述の UDN が同じ nasne を探す
-                return try await scan.discover().first { $0.udn == udn }
+                try await relocate(udn: udn, ssdp: ssdpSearch, scan: scanSearch)
             },
             checkConnection: WebAPIRegistrationService(client: URLSessionHTTPClient(timeout: connectionCheckTimeout),
                                                        profile: profile))
+    }
+}
+
+extension DeviceSetupServices {
+    /// アドレスが変わった nasne を、記述の UDN で探す。
+    ///
+    /// まず SSDP で探し（`ssdp` が nil なら飛ばす）、見つからなければ /24 を走査して、記述の UDN が同じ nasne を探す。
+    /// SSDP に答えない nasne がある（Buffalo 製の FW 4.30。torne mobile HB の Issue #1 への報告）ほか、マルチキャストを
+    /// 通さないネットワークもあるので、Mac でも走査を予備にする。SSDP の失敗（ソケットの誤りなど）も見つからなかったのと
+    /// 同じに扱って走査へ進む。走査は 1 つの /24 で最大 3 秒ほどかかるが、SSDP で見つかったときは走査しない
+    static func relocate(udn: String,
+                         ssdp: (@Sendable (String) async throws -> [NasneDevice])?,
+                         scan: @Sendable () async throws -> [NasneDevice]) async throws -> NasneDevice? {
+        if let ssdp, let found = (try? await ssdp(udn))?.first(where: { $0.udn == udn }) {
+            return found
+        }
+        return try await scan().first { $0.udn == udn }
     }
 }
 

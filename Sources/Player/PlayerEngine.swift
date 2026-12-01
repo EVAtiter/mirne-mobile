@@ -402,6 +402,9 @@ public final class PlayerEngine: @unchecked Sendable {
 
     /// 再生を止めて、すべてを捨てる
     public func stop() {
+        if let summary = videoDecoder.takePictureSummary() {
+            logger.notice("映像のピクチャ: \(summary, privacy: .public)")
+        }
         clearTimeline()
         // 時計の張り直しでは持ち越すもの（番組の表・PCR・選んだ音声と字幕の ES）も捨てる
         demuxer.reset()

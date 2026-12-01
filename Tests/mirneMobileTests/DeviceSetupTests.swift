@@ -375,3 +375,49 @@ struct DeviceSetupModelTests {
         #expect(!model.canScan)
     }
 }
+
+/// 走査を呼んだ回数を数える
+private actor ScanCounter {
+    private(set) var count = 0
+    func increment() { count += 1 }
+}
+
+@Suite("アドレスの変化への追従")
+struct RelocateTests {
+    /// SSDP で見つからなかったことを表す誤り
+    private struct SSDPFailure: Error {}
+
+    @Test("SSDP で見つかれば、走査しない")
+    func ssdpFound() async throws {
+        let counter = ScanCounter()
+        let device = sampleDevice(udn: "uuid:target")
+        let found = try await DeviceSetupServices.relocate(
+            udn: "uuid:target", ssdp: { _ in [device] }, scan: { await counter.increment(); return [] })
+        #expect(found?.udn == "uuid:target")
+        #expect(await counter.count == 0)
+    }
+
+    @Test("SSDP で見つからない・失敗したときは、走査して同じ UDN の台を探す")
+    func fallsBackToScan() async throws {
+        let target = sampleDevice(udn: "uuid:target")
+        let other = sampleDevice(udn: "uuid:other")
+        // SSDP は答えたが、同じ UDN の台が無い
+        let afterEmpty = try await DeviceSetupServices.relocate(
+            udn: "uuid:target", ssdp: { _ in [other] }, scan: { [other, target] })
+        #expect(afterEmpty?.udn == "uuid:target")
+        // SSDP が失敗した
+        let afterFailure = try await DeviceSetupServices.relocate(
+            udn: "uuid:target", ssdp: { _ in throw SSDPFailure() }, scan: { [target] })
+        #expect(afterFailure?.udn == "uuid:target")
+    }
+
+    @Test("SSDP を使わない（iPad）ときは走査だけで探し、どちらにも無ければ nil")
+    func scanOnlyAndNotFound() async throws {
+        let target = sampleDevice(udn: "uuid:target")
+        let scanOnly = try await DeviceSetupServices.relocate(udn: "uuid:target", ssdp: nil, scan: { [target] })
+        #expect(scanOnly?.udn == "uuid:target")
+        let none = try await DeviceSetupServices.relocate(
+            udn: "uuid:target", ssdp: { _ in [] }, scan: { [sampleDevice(udn: "uuid:other")] })
+        #expect(none == nil)
+    }
+}

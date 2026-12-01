@@ -139,8 +139,9 @@ struct DTCPContentKey: Sendable {
             throw DTCPError.validation("dtcp:contentKey", "the exchange key must be 12 bytes and the nonce 8 bytes")
         }
         guard let constantHex = constants[encryptionMode], let constant = DTCPBytes.fromHex(constantHex) else {
-            throw DTCPError.validation("dtcp:contentKey",
-                                       "unsupported content encryption mode (E-EMI 0x\(String(encryptionMode, radix: 16)))")
+            // E-EMI の値は鍵ではないので、コードとして診断と画面に出す（CS の無料の局の録画で、ここで止まった。2026-12-01）
+            let mode = "E-EMI 0x\(String(encryptionMode, radix: 16))"
+            throw DTCPError(.validation, "dtcp:contentKey", "unsupported content encryption mode (\(mode))", code: mode)
         }
         let material = exchangeKey + constant + nonce
         let tail = Array(material[DTCPAES.keySize...])

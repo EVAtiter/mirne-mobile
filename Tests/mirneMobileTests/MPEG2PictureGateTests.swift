@@ -64,3 +64,22 @@ struct MPEG2PictureGateTests {
         #expect(!admitted16)
     }
 }
+
+@Suite("MPEG-2 のピクチャの形の数（診断用）")
+struct MPEG2PictureCensusTests {
+    @Test("フィールド構造・フレーム構造・2 ピクチャの PES を数え、何も数えていなければ出さない")
+    func countsStructures() {
+        var census = MPEG2PictureCensus()
+        #expect(census.summary(decodeErrors: 0) == nil)
+        var top = MPEG2PictureInfo(codingType: .intra, temporalReference: 0)
+        top.pictureStructure = 1
+        top.topFieldFirst = false   // フィールド構造では top_field_first は 0
+        census.count(top, pictureCount: 2)
+        var frame = MPEG2PictureInfo(codingType: .predicted, temporalReference: 1)
+        frame.progressiveFrame = true
+        frame.repeatFirstField = true
+        census.count(frame, pictureCount: 1)
+        #expect(census.summary(decodeErrors: 3)
+            == "PES 2（2 ピクチャ以上 1）・フィールド構造 上 1・下 0・フレーム構造 1（上が先 1）・プログレッシブ 1・RFF 1・復号の失敗 3")
+    }
+}

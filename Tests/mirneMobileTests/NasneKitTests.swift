@@ -400,6 +400,20 @@ struct RecordingCatalogTests {
         #expect(XMLTree.removingInvalidControlCharacters(plain) == plain)
     }
 
+    @Test("XML として読めなければ、XMLParser の誤りの番号と行・桁だけをコードに添える（中身は入れない）")
+    func parseErrorCarriesPosition() {
+        do {
+            _ = try XMLTree.parse("<a>\n<b>x</a>", source: "test")
+            Issue.record("投げなかった")
+        } catch let error as NasneError {
+            #expect(error.category == .parse)
+            #expect(error.code?.hasPrefix("xml ") == true)
+            #expect(error.code?.contains("2 行") == true)
+        } catch {
+            Issue.record("NasneError でない: \(error)")
+        }
+    }
+
     @Test("xsrs の録画 2 件に DIDL をタイトル ID で結合する")
     func joinsTitles() async throws {
         let titles = try await catalog().titles()

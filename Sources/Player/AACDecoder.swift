@@ -94,6 +94,12 @@ final class AACDecoder {
     private var carried = Data()
     /// 次のフレームの時刻の見込み（90 kHz）。PES の PTS が当たらないフレームに使う
     private var nextPTS: Int64?
+    /// 持ち越した分の頭で始まったフレームの時刻（その PES の PTS。90 kHz）。
+    /// PES の PTS は、その PES の中で始まる最初のフレームの時刻なので、そのフレームが次の PES で読み終わっても、
+    /// 始まった PES の PTS を付ける。BS の 5.1ch では、どのフレームも次の PES へまたがっていて、
+    /// 読み終えた PES の PTS しか見ない作りでは時刻の分かるフレームが 1 つもできず、途中から再生すると音が出なかった
+    /// （2026-12-01。CM のステレオから続けて見れば、CM で付いた時刻を引き継いで鳴っていた）
+    private var carriedPTS: Int64?
     /// channel_configuration 0 で、最後に読んだ PCE が二重音声（前方に SCE 2 つだけ）だったか。PCE をまだ読んでいなければ nil
     private var programConfigDualMono: Bool?
 
@@ -134,6 +140,10 @@ final class AACDecoder {
                 if let pts, !usedPTS, offset >= carriedCount {
                     framePTS = pts
                     usedPTS = true
+                } else if offset < carriedCount, let started = carriedPTS {
+                    // 前の PES で始まり、この PES で読み終えたフレーム
+                    framePTS = started
+                    carriedPTS = nil
                 } else if let next = nextPTS {
                     framePTS = next
                 } else {
@@ -159,11 +169,15 @@ final class AACDecoder {
             }
             consumed = min(offset, buffer.count)
         }
+        // 持ち越す分がこの PES の中で始まるなら、この PES の PTS を持ち越す（この PES で始まったフレームを読み終えて
+        // PTS を使ったなら、持ち越す分は 2 つ目以降のフレームなので持たない）。前の PES から持ち越した分の途中なら、前のまま
+        if consumed >= carriedCount { carriedPTS = usedPTS ? nil : pts }
         carried = consumed < bytes.count ? bytes.subdata(in: (bytes.startIndex + consumed)..<bytes.endIndex) : Data()
         if carried.count > AACFraming.carryLimit {
             // フレームにならないまま溜まり続けている（壊れた入力）。持ち越しを捨てて次の PES から読み直す
             skippedBytes += carried.count
             carried = Data()
+            carriedPTS = nil
         }
         return output
     }
@@ -171,6 +185,7 @@ final class AACDecoder {
     /// 持ち越しを捨てる（PES が欠けたとき。欠けた PES とつなぐと、偽のフレームを作ってしまう）
     func discardCarried() {
         carried = Data()
+        carriedPTS = nil
         nextPTS = nil
     }
 
