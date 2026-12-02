@@ -4,7 +4,7 @@ import Observation
 // 予約の一覧と詳細と、手動の予約の作成・変更・削除。
 //
 // 一覧は `X_GetRecordScheduleList`（50 件ずつ頁を送る）を、開始の早い順に並べる。局名は nasne のチャンネル一覧
-// （予約の放送の種類のもの。地上と BS）から serviceID で引き、読めなければ serviceID のまま出す（予約の一覧は止めない）。
+// （予約の放送の種類のもの。地上・BS・CS）から serviceID で引き、読めなければ serviceID のまま出す（予約の一覧は止めない）。
 // AppKit・SwiftUI に依存させない。
 
 /// 予約の一覧のモデル
@@ -14,9 +14,9 @@ public final class SchedulesModel {
     public private(set) var schedules = Loadable<[RecordSchedule]>.idle
     /// 選んだ予約の ID（一覧の item id）
     public var selectedID: String?
-    /// テレビの局（番組表と同じ並び。サブチャンネルも入れる。地上の後に、BS を受信している台なら BS）。チャンネル一覧が読めなければ空
+    /// テレビの局（番組表と同じ並び。サブチャンネルも入れる。地上の後に、受信している衛星を BS・CS の順に）。チャンネル一覧が読めなければ空
     public var channels: [Channel] {
-        let choices = bsAvailable() ? catalogs : [catalog]
+        let choices = [catalog] + satelliteCatalogs.filter { receives($0.broadcastingType) }
         return choices.flatMap { catalog in
             GuideLineupModel.lineup(catalog.channels.value ?? [], broadcastingType: catalog.broadcastingType, showsSubchannels: true)
         }
@@ -25,25 +25,26 @@ public final class SchedulesModel {
     private let service: any ScheduleService
     /// 局の一覧（ほかの画面と共通）
     private let catalog: ChannelCatalog
-    /// BS の局の一覧（ほかの画面と共通。無ければ地上だけ）。読むのは BS の番組表のモデル（受信している台だけ）
-    private let bsCatalog: ChannelCatalog?
-    /// BS の局を選べるか（BS を受信していると分かった台だけ。番組表の放送の種類の切り替えと同じ）
-    private let bsAvailable: @MainActor () -> Bool
-    /// 局を読む一覧（地上・BS の順）
-    private var catalogs: [ChannelCatalog] { [catalog] + (bsCatalog.map { [$0] } ?? []) }
+    /// 衛星（BS・CS）の局の一覧（ほかの画面と共通。BS・CS の順）。読むのは衛星の番組表のモデル（受信している台だけ）
+    private let satelliteCatalogs: [ChannelCatalog]
+    /// 衛星の放送の種類の局を選べるか（受信していると分かった台だけ。番組表の放送の種類の切り替えと同じ）
+    private let receives: @MainActor (Int) -> Bool
+    /// 局名を引く一覧（地上・BS・CS の順）
+    private var catalogs: [ChannelCatalog] { [catalog] + satelliteCatalogs }
     /// 集約ステータスの見回り（予約の一覧の世代。ほかの画面と共通）
     private let liveStatus: LiveStatusMonitor
     private let now: @Sendable () -> Date
     /// 読み直すかの判断（前に一覧を読んだときの世代と時刻）
     @ObservationIgnored private var tracker = ListRefreshTracker(fallbackInterval: SchedulesRefresh.fallbackInterval)
 
-    public init(schedules: any ScheduleService, channels: ChannelCatalog, bsChannels: ChannelCatalog? = nil,
-                bsAvailable: @escaping @MainActor () -> Bool = { false },
+    /// `satelliteChannels` は衛星の局の一覧（BS・CS の順）、`receives` はその放送の種類を受信しているか
+    public init(schedules: any ScheduleService, channels: ChannelCatalog, satelliteChannels: [ChannelCatalog] = [],
+                receives: @escaping @MainActor (Int) -> Bool = { _ in false },
                 liveStatus: LiveStatusMonitor, now: @escaping @Sendable () -> Date = { Date() }) {
         service = schedules
         catalog = channels
-        bsCatalog = bsChannels
-        self.bsAvailable = bsAvailable
+        satelliteCatalogs = satelliteChannels
+        self.receives = receives
         self.liveStatus = liveStatus
         self.now = now
     }
@@ -568,7 +569,7 @@ public enum ScheduleChannelSections {
 
 }
 
-/// 局のメニューの 1 行（予約の局・ライブの局）。地上はリモコンキー、BS は 3 桁のチャンネル番号を前に付ける
+/// 局のメニューの 1 行（予約の局・ライブの局）。地上はリモコンキー、衛星（BS・CS）は 3 桁のチャンネル番号を前に付ける
 public enum ChannelMenuLabel {
     public static func text(_ channel: Channel) -> String {
         if channel.broadcastingType == BroadcastingType.terrestrial {

@@ -116,10 +116,14 @@ struct GuideLineupModelTests {
         #expect(model.lineup.map(\.serviceID) == [0x4010, 0x4030, 0x4011, 0x4020])
     }
 
-    @Test("番組表で BS を選べるのは、BS を受信していると分かったときだけ")
+    @Test("番組表で BS・CS を選べるのは、それぞれ受信していると分かったときだけ（地上・BS・CS の順）")
     func availableBands() {
         #expect(GuideBands.available(bsReceives: false) == [BroadcastingType.terrestrial])
         #expect(GuideBands.available(bsReceives: true) == [BroadcastingType.terrestrial, BroadcastingType.bs])
+        #expect(GuideBands.available(bsReceives: false, csReceives: true) == [BroadcastingType.terrestrial, BroadcastingType.cs])
+        #expect(GuideBands.available(bsReceives: true, csReceives: true)
+                == [BroadcastingType.terrestrial, BroadcastingType.bs, BroadcastingType.cs])
+        #expect(GuideBands.label(BroadcastingType.cs) == "CS")
     }
 
     @Test("読めなければ失敗を出し、もう一度読める")

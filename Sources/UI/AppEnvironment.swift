@@ -30,6 +30,9 @@ final class AppEnvironment {
     /// BS の局の一覧と番組表（番組表は地上と同じファイル。BS を受信していなければ番組表の画面に出さない）
     private(set) var bsChannels: ChannelCatalog?
     private(set) var bsProgramGuide: ProgramGuideModel?
+    /// CS の局の一覧と番組表（BS と同じ扱い。CS を受信していなければ番組表の画面に出さない）
+    private(set) var csChannels: ChannelCatalog?
+    private(set) var csProgramGuide: ProgramGuideModel?
     /// 局のロゴ（番組表・録画・予約の画面で共通。登録するまでは nil）
     private(set) var channelLogos: ChannelLogoModel?
     /// 録画一覧のキャッシュ（登録するまで・開けなかったときは nil）
@@ -234,8 +237,12 @@ final class AppEnvironment {
         let bsChannels = ChannelCatalog(deviceInfo: services.deviceInfo, link: liveStatus, broadcastingType: BroadcastingType.bs)
         self.bsChannels = bsChannels
         bsProgramGuide = programGuide.flatMap { Self.makeSatelliteGuide(sharing: $0, channels: bsChannels, services: services, link: liveStatus, nasneKey: key) }
+        let csChannels = ChannelCatalog(deviceInfo: services.deviceInfo, link: liveStatus, broadcastingType: BroadcastingType.cs)
+        self.csChannels = csChannels
+        csProgramGuide = programGuide.flatMap { Self.makeSatelliteGuide(sharing: $0, channels: csChannels, services: services, link: liveStatus, nasneKey: key) }
         LiveSettingsKey.moveLegacyLastStation(to: key)
-        live = LiveModel(channels: channels, bsChannels: bsChannels, bsAvailable: { [weak self] in self?.receivesBS == true },
+        live = LiveModel(channels: channels, satelliteChannels: [bsChannels, csChannels],
+                         receives: { [weak self] in self?.receives($0) == true },
                          catalog: services.liveCatalog, programGuide: programGuide?.store, nasneKey: key)
         // 局のロゴ：保存したものをすぐ出す。nasne からの読み直しと番組表の取り直しは、届くと分かったときに主ウィンドウが頼む
         // （起動したとき・登録したとき・つながり直したとき。版数表が前と同じなら EPGGet は送らない）
@@ -260,29 +267,40 @@ final class AppEnvironment {
         }
     }
 
-    /// BS の番組表の取り直しのモデル（地上と同じ番組表のファイル。版数表の控えは別のファイル）。
-    /// 版数表を局の一覧のテレビのサービスに絞る（読めなければ取り直さない）
+    /// 衛星（BS・CS。局の一覧の放送の種類）の番組表の取り直しのモデル（地上と同じ番組表のファイル。版数表の控えは種類ごとに別のファイル）。
+    /// 版数表を局の一覧の、EPGGet に頼むサービスに絞る（`Channel.requestsSatelliteProgramGuide`。読めなければ取り直さない）
     private static func makeSatelliteGuide(sharing terrestrial: ProgramGuideModel, channels: ChannelCatalog, services: NasneServices,
                                            link: LiveStatusMonitor, nasneKey: String) -> ProgramGuideModel? {
         guard let url = try? ProgramGuideFiles.storeURL(for: nasneKey) else { return nil }
+        let broadcastingType = channels.broadcastingType
         return ProgramGuideModel(service: services.programGuide, store: terrestrial.store,
-                                 versions: FileProgramGuideVersionStore(fileURL: ProgramGuideFiles.versionURL(storeURL: url, broadcastingType: BroadcastingType.bs)),
-                                 link: link, broadcastingType: BroadcastingType.bs) { [weak channels] in
+                                 versions: FileProgramGuideVersionStore(fileURL: ProgramGuideFiles.versionURL(storeURL: url, broadcastingType: broadcastingType)),
+                                 link: link, broadcastingType: broadcastingType) { [weak channels] in
             guard let channels else { return nil }
             await channels.load()
             return channels.channels.value.map { list in
-                Set(list.filter { $0.serviceType == Channel.televisionServiceType }
+                Set(list.filter(\.requestsSatelliteProgramGuide)
                     .map { EPGStore.ServiceKey(networkID: $0.networkID, transportStreamID: $0.transportStreamID, serviceID: $0.serviceID) })
             }
         }
     }
 
-    /// BS を受信していると分かったか（番組表の放送の種類の切り替えと、手動の予約の BS の局を出すか）
-    var receivesBS: Bool { bsProgramGuide?.receivesBroadcast == true }
+    /// 衛星の放送の種類を受信していると分かったか（版数表に版数がある。番組表の切り替え・ライブの局・手動の予約の局を出すか）
+    func receives(_ broadcastingType: Int) -> Bool { programGuide(for: broadcastingType)?.receivesBroadcast == true }
 
-    /// 放送の種類の番組表の取り直しのモデル（BS は受信していなくても返す）
+    /// BS を受信していると分かったか（番組表の放送の種類の切り替え・ライブの局・手動の予約の BS の局を出すか）
+    var receivesBS: Bool { receives(BroadcastingType.bs) }
+
+    /// CS を受信していると分かったか（番組表の放送の種類の切り替え・ライブの局を出すか）
+    var receivesCS: Bool { receives(BroadcastingType.cs) }
+
+    /// 放送の種類の番組表の取り直しのモデル（BS・CS は受信していなくても返す）
     func programGuide(for broadcastingType: Int) -> ProgramGuideModel? {
-        broadcastingType == BroadcastingType.bs ? bsProgramGuide : programGuide
+        switch broadcastingType {
+        case BroadcastingType.bs: bsProgramGuide
+        case BroadcastingType.cs: csProgramGuide
+        default: programGuide
+        }
     }
 
     /// 録画一覧のキャッシュを開く。開けなければ nil（キャッシュなしで nasne から取る）
@@ -313,6 +331,7 @@ final class AppEnvironment {
         // 届かずに頼み直している番組表の取り直しは待たずに取り消す
         await programGuide?.cancelAndFinish()
         await bsProgramGuide?.cancelAndFinish()
+        await csProgramGuide?.cancelAndFinish()
         await library?.close()
     }
 
@@ -361,10 +380,12 @@ final class AppEnvironment {
             viewing = nil
             programGuide = nil
             bsProgramGuide = nil
+            csProgramGuide = nil
             services = nil
             liveStatus = nil
             channels = nil
             bsChannels = nil
+            csChannels = nil
         }
         try store.delete(key: key)
         UserDefaults.standard.removeObject(forKey: LiveSettingsKey.lastStation(nasne: key))

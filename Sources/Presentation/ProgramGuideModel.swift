@@ -92,7 +92,7 @@ public enum ProgramGuideFiles {
     }
 
     /// 番組表を取り直す放送の種類（控えのファイルを消すときに数える）
-    static let guideBands = [BroadcastingType.terrestrial, BroadcastingType.bs]
+    static let guideBands = [BroadcastingType.terrestrial, BroadcastingType.bs, BroadcastingType.cs]
 
     /// 本体・隣のファイル・版数表の控えのパス
     static func paths(storeURL: URL) -> [String] {
@@ -181,28 +181,28 @@ public final class ProgramGuideModel {
     /// 集約ステータスの見回り（つながっていない間は取り直さない。無ければいつでも取り直す）
     private let link: LiveStatusMonitor?
     private let now: @Sendable () -> Date
-    /// 衛星の版数表を絞る局（局の一覧のテレビのサービス）。読めなければ nil（取り直しを失敗にする）
-    private let televisionServices: (@MainActor () async -> Set<EPGStore.ServiceKey>?)?
+    /// 衛星の版数表を絞る局（局の一覧の、EPGGet に頼むサービス。`Channel.requestsSatelliteProgramGuide`）。読めなければ nil（取り直しを失敗にする）
+    private let requestedServices: (@MainActor () async -> Set<EPGStore.ServiceKey>?)?
     @ObservationIgnored private var running: Task<Void, Never>?
     private static let logger = Logger(subsystem: AppLog.subsystem, category: "epg")
 
-    /// `televisionServices` は衛星のときに要る（版数表を局の一覧のテレビのサービスに絞る）
+    /// `requestedServices` は衛星のときに要る（版数表を局の一覧の、EPGGet に頼むサービスに絞る）
     public init(service: any ProgramGuideService, store: EPGStore, versions: any ProgramGuideVersionStore,
                 link: LiveStatusMonitor? = nil, broadcastingType: Int = BroadcastingType.terrestrial,
-                televisionServices: (@MainActor () async -> Set<EPGStore.ServiceKey>?)? = nil,
+                requestedServices: (@MainActor () async -> Set<EPGStore.ServiceKey>?)? = nil,
                 now: @escaping @Sendable () -> Date = Date.init) {
         self.service = service
         self.store = store
         self.versions = versions
         self.link = link
         self.broadcastingType = broadcastingType
-        self.televisionServices = televisionServices
+        self.requestedServices = requestedServices
         receivesBroadcast = broadcastingType == BroadcastingType.terrestrial ? true : nil
         self.now = now
     }
 
     /// 衛星か（受信しているかを版数表で見る・局の一覧で絞る・他 TS の番組表も入れる）
-    private var isSatellite: Bool { broadcastingType != BroadcastingType.terrestrial }
+    private var isSatellite: Bool { BroadcastingType.isSatellite(broadcastingType) }
 
     /// 取り直す。版数表が前と同じで、番組表に番組があれば EPGGet を送らない。
     /// 取り直している間にもう一度呼ばれたら、同じ取り直しが終わるのを待つ（二重に送らない）
@@ -254,7 +254,7 @@ public final class ProgramGuideModel {
                     Self.logger.info("番組表（種類 \(self.broadcastingType, privacy: .public)）: 版数表に版数が無い（受信していない）ので取らない")
                     return
                 }
-                guard let keys = await televisionServices?() else {
+                guard let keys = await requestedServices?() else {
                     throw NasneError.parse("epg", "局の一覧が読めないので、衛星の版数表を絞れない")
                 }
                 table = EPGFormat.versionTable(table, keeping: keys)

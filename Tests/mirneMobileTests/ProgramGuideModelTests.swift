@@ -70,10 +70,35 @@ private let programDay = Date(timeIntervalSince1970: 1_794_790_500)
 @MainActor
 @Suite("番組表の取り直し")
 struct ProgramGuideModelTests {
-    /// BS の番組表のモデル（局の一覧のテレビのサービスは `keys`。nil なら読めない）
-    private func satelliteModel(_ guide: CountingGuide, url: URL, keys: Set<EPGStore.ServiceKey>?) throws -> ProgramGuideModel {
+    /// 衛星（既定は BS）の番組表のモデル（局の一覧の、EPGGet に頼むサービスは `keys`。nil なら読めない）
+    private func satelliteModel(_ guide: CountingGuide, url: URL, keys: Set<EPGStore.ServiceKey>?,
+                                broadcastingType: Int = BroadcastingType.bs) throws -> ProgramGuideModel {
         ProgramGuideModel(service: guide, store: try EPGStore(fileURL: url), versions: MemoryProgramGuideVersionStore(),
-                          broadcastingType: BroadcastingType.bs, televisionServices: { keys }, now: { programDay })
+                          broadcastingType: broadcastingType, requestedServices: { keys }, now: { programDay })
+    }
+
+    @Test("CS：BS と同じく、受信していれば頼むサービスに絞った版数表で、CS として EPGGet を送る。受信していなければ送らない")
+    func csFetchesAsCS() async throws {
+        let url = temporaryStoreURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let service = SyntheticEPG.service
+        let notReceiving = CountingGuide()
+        notReceiving.setTable(SyntheticEPG.versionTable(records: [(service.networkID, service.transportStreamID, service.serviceID, 0xA000)],
+                                                        version: 0xFF))
+        let idle = try satelliteModel(notReceiving, url: url, keys: [service.key], broadcastingType: BroadcastingType.cs)
+        await idle.refresh()
+        #expect(idle.receivesBroadcast == false)
+        #expect(notReceiving.fetchCalls == 0)
+
+        let guide = CountingGuide()
+        guide.setTable(SyntheticEPG.versionTable(records: [(service.networkID, service.transportStreamID, service.serviceID, 0xA000),
+                                                           (service.networkID, service.transportStreamID, service.serviceID + 1, 0xA000)],
+                                                 version: 3))
+        let model = try satelliteModel(guide, url: url, keys: [service.key], broadcastingType: BroadcastingType.cs)
+        await model.refresh()
+        #expect(model.receivesBroadcast == true)
+        #expect(guide.lastFetch?.broadcastingType == BroadcastingType.cs)
+        #expect(guide.lastFetch.map { EPGFormat.services(inVersionTable: $0.table).map(\.key) } == [service.key])
     }
 
     @Test("BS：版数が全部 0xFF（受信していない）なら EPGGet を送らず、受信していないと覚える。誤りにはしない")

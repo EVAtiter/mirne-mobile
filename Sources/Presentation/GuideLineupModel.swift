@@ -31,9 +31,11 @@ public final class GuideLineupModel {
     private let logoModel: ChannelLogoModel?
     private static let logger = Logger(subsystem: AppLog.subsystem, category: "epg")
 
-    public init(channels: ChannelCatalog, bsChannels: ChannelCatalog? = nil, logos: ChannelLogoModel? = nil, showsSubchannels: Bool = false) {
+    public init(channels: ChannelCatalog, bsChannels: ChannelCatalog? = nil, csChannels: ChannelCatalog? = nil,
+                logos: ChannelLogoModel? = nil, showsSubchannels: Bool = false) {
         var catalogs = [BroadcastingType.terrestrial: channels]
         catalogs[BroadcastingType.bs] = bsChannels
+        catalogs[BroadcastingType.cs] = csChannels
         self.catalogs = catalogs
         logoModel = logos
         self.showsSubchannels = showsSubchannels
@@ -57,7 +59,7 @@ public final class GuideLineupModel {
         await logoModel.refresh()
     }
 
-    /// 放送の種類に合わせてテレビのサービスを並べる（地上は `lineup(_:showsSubchannels:)`、BS は 3 桁のチャンネル番号の順）
+    /// 放送の種類に合わせてテレビのサービスを並べる（地上は `lineup(_:showsSubchannels:)`、衛星〔BS・CS〕は 3 桁のチャンネル番号の順）
     nonisolated static func lineup(_ channels: [Channel], broadcastingType: Int, showsSubchannels: Bool) -> [Channel] {
         guard broadcastingType != BroadcastingType.terrestrial else { return lineup(channels, showsSubchannels: showsSubchannels) }
         let subchannels = Channel.subchannelServiceIDs(channels, broadcastingType: broadcastingType)
@@ -94,7 +96,7 @@ public final class GuideLineupModel {
     }
 }
 
-/// 番組表の放送の種類の切り替え（地上と BS。BS を受信している台だけ BS を出す）
+/// 番組表の放送の種類の切り替え（地上・BS・CS。BS・CS は受信している台だけ出す）
 public enum GuideBands {
     /// 切り替えに出す名前
     public static func label(_ broadcastingType: Int) -> String {
@@ -106,8 +108,8 @@ public enum GuideBands {
         }
     }
 
-    /// 選べる放送の種類（BS の番組表を受信していると分かったときだけ BS を足す。分からない間は地上だけ）
-    public static func available(bsReceives: Bool) -> [Int] {
-        bsReceives ? [BroadcastingType.terrestrial, BroadcastingType.bs] : [BroadcastingType.terrestrial]
+    /// 選べる放送の種類（BS・CS の番組表を受信していると分かったときだけ足す。分からない間は地上だけ）
+    public static func available(bsReceives: Bool, csReceives: Bool = false) -> [Int] {
+        [BroadcastingType.terrestrial] + (bsReceives ? [BroadcastingType.bs] : []) + (csReceives ? [BroadcastingType.cs] : [])
     }
 }

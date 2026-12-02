@@ -23,6 +23,12 @@ public enum EPGFormat {
     static let versionTableBasicFlag: UInt16 = 0x8000
     /// flags の「拡張（0x58・0x59）の版数がある」ビット。あればさらにブロックが 1 つ付く
     static let versionTableExtendedFlag: UInt16 = 0x4000
+    /// flags の「CS の形」のビット。CS（broadcastingType 4）の版数表は全部のレコードが 0xA000（基本 ＋ このビット）で、
+    /// 版数のブロック 1 つの後ろに決まった 4 バイトの末尾が付く 80 バイト（torne mobile HB `d953683`。CS を受信している SIE 製 3 台の実測）。
+    /// 長さは flags だけで決める（レコードの +8 の語は印にならない。データのサービスだけ値が違う）
+    static let versionTableCSFlag: UInt16 = 0x2000
+    /// CS の形のレコードの、版数のブロックの後ろの末尾の長さ
+    static let versionTableCSTrailerSize = 4
 
     /// EPGGet の本文の見出しの長さ（+4 に件数の u16 BE。ほかのバイトは nasne が読まない）
     static let requestHeaderSize = 8
@@ -57,7 +63,9 @@ public enum EPGFormat {
     /// レコードの長さは flags で決まる（2026-11-21・Buffalo 製で実測）：0xC000 は基本と拡張の版数のブロックが 2 つで 144 バイト、
     /// 0x8000 は基本だけの 1 つで 76 バイト、0x0000 はブロックが無く 8 バイト（番組表の無いサービス）。見出しの件数はこの数え方の全部のレコードの数と合う。
     /// 前は 144 バイト固定で読み、0xC000 でないレコードで打ち切っていたので、途中の 0x0000 のレコードの後ろの局（番組表が取れないと見えていた
-    /// 地上の 7 局。リモコンキーのある 3 局を含む）を読んでいなかった。知らない flags に当たったら、それより後ろは読まない
+    /// 地上の 7 局。リモコンキーのある 3 局を含む）を読んでいなかった。知らない flags に当たったら、それより後ろは読まない。
+    /// CS の形（0xA000）は 80 バイトで、版数のブロックは 1 つでも EPGGet では基本と拡張の両方のビットマップを立てる
+    /// （公式のクライアントの一括の頼みとバイト単位で同じ。torne mobile HB `d953683`）ので、`hasExtended` も真にする
     public static func services(inVersionTable table: Data) -> [EPGServiceRef] {
         versionRecords([UInt8](table)).compactMap(\.service)
     }
@@ -72,14 +80,16 @@ public enum EPGFormat {
         var offset = versionTableHeaderSize
         while offset + versionTableRecordHeaderSize <= bytes.count, count == 0 || records.count < count {
             let flags = u16(bytes, offset + 6)
-            guard flags & ~(versionTableBasicFlag | versionTableExtendedFlag) == 0 else { break }
+            guard flags & ~(versionTableBasicFlag | versionTableExtendedFlag | versionTableCSFlag) == 0 else { break }
             let hasBasic = flags & versionTableBasicFlag != 0
             let hasExtended = flags & versionTableExtendedFlag != 0
+            let isCSForm = flags & versionTableCSFlag != 0
             let length = versionTableRecordHeaderSize + versionTableBlockSize * ((hasBasic ? 1 : 0) + (hasExtended ? 1 : 0))
+                + (isCSForm ? versionTableCSTrailerSize : 0)
             guard offset + length <= bytes.count else { break }
             let service = hasBasic || hasExtended
                 ? EPGServiceRef(networkID: Int(u16(bytes, offset)), transportStreamID: Int(u16(bytes, offset + 2)),
-                                serviceID: Int(u16(bytes, offset + 4)), hasBasic: hasBasic, hasExtended: hasExtended)
+                                serviceID: Int(u16(bytes, offset + 4)), hasBasic: hasBasic, hasExtended: hasExtended || isCSForm)
                 : nil
             records.append((offset..<(offset + length), service))
             offset += length
@@ -365,7 +375,7 @@ public struct WebAPIProgramGuideService: Sendable {
                                                           body: EPGFormat.requestBody(services: services))
         let plaintext = try EPGFormat.plaintext(ofResponse: response)
         let (sections, skipped) = EPGFormat.sections(inPlaintext: plaintext,
-                                                     titleFromExtendedItem: broadcastingType == BroadcastingType.bs)
+                                                     titleFromExtendedItem: BroadcastingType.isSatellite(broadcastingType))
         return EPGFetchResult(sections: sections, serviceCount: services.count, responseBytes: response.count,
                               plaintextBytes: plaintext.count, skippedBytes: skipped)
     }

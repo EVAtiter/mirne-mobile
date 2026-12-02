@@ -139,7 +139,11 @@ private struct NamedChannels: DeviceInfoService {
     var hdds: [HDDEntry]? = []
     func channels(broadcastingType: Int) async throws -> [Channel] {
         if fails { throw NasneError.unreachable("webapi:/status/channelListGet", cause: URLError(.timedOut)) }
-        // BS は地上と同じ serviceID の局（放送の種類で引き分けるかを見る）
+        // BS・CS は地上と同じ serviceID の局（放送の種類で引き分けるかを見る）
+        if broadcastingType == BroadcastingType.cs {
+            return [Channel(broadcastingType: BroadcastingType.cs, networkID: 7, transportStreamID: 0x7040,
+                            serviceID: 0x41f0, serviceType: Channel.televisionServiceType, channelNumber: 296, serviceName: "テスト局CS")]
+        }
         if broadcastingType == BroadcastingType.bs {
             return [Channel(broadcastingType: BroadcastingType.bs, networkID: 4, transportStreamID: 0x7E10,
                             serviceID: 0x41f0, serviceType: Channel.televisionServiceType, channelNumber: 241, serviceName: "テスト局BS")]
@@ -211,7 +215,7 @@ struct SchedulesModelTests {
         var receives = false
         let bs = ChannelCatalog(deviceInfo: NamedChannels(), broadcastingType: BroadcastingType.bs)
         let model = SchedulesModel(schedules: FixedSchedules(try schedules(sample)), channels: ChannelCatalog(deviceInfo: NamedChannels()),
-                                   bsChannels: bs, bsAvailable: { receives },
+                                   satelliteChannels: [bs], receives: { $0 == BroadcastingType.bs && receives },
                                    liveStatus: LiveStatusMonitor(deviceInfo: NamedChannels(), initialLink: .online))
         await model.reload()
         await bs.load()
@@ -223,6 +227,28 @@ struct SchedulesModelTests {
         let sections = ScheduleChannelSections.sections(model.channels)
         #expect(sections.map(\.broadcastingType) == [BroadcastingType.terrestrial, BroadcastingType.bs])
         #expect(sections.last.map { ChannelMenuLabel.text($0.channels[0]) } == "241  テスト局BS")
+    }
+
+    @Test("CS：受信している台だけ、手動の予約の局に CS の局を足す（地上・BS の後）。CS の予約の局名も CS の一覧から引く")
+    func csChannels() async throws {
+        var receiving: Set<Int> = [BroadcastingType.bs]
+        let bs = ChannelCatalog(deviceInfo: NamedChannels(), broadcastingType: BroadcastingType.bs)
+        let cs = ChannelCatalog(deviceInfo: NamedChannels(), broadcastingType: BroadcastingType.cs)
+        let model = SchedulesModel(schedules: FixedSchedules(try schedules(sample)), channels: ChannelCatalog(deviceInfo: NamedChannels()),
+                                   satelliteChannels: [bs, cs], receives: { receiving.contains($0) },
+                                   liveStatus: LiveStatusMonitor(deviceInfo: NamedChannels(), initialLink: .online))
+        await model.reload()
+        await bs.load()
+        await cs.load()
+        #expect(model.channels.map(\.serviceName) == ["テスト局1", "テスト局BS"])
+        receiving = [BroadcastingType.bs, BroadcastingType.cs]
+        #expect(model.channels.map(\.serviceName) == ["テスト局1", "テスト局BS", "テスト局CS"])
+        receiving = [BroadcastingType.cs]
+        #expect(model.channels.map(\.serviceName) == ["テスト局1", "テスト局CS"])
+        #expect(model.channelName(ScheduleChannel(broadcastingType: BroadcastingType.cs, channelType: BroadcastingType.cs, serviceID: 0x41f0)) == "テスト局CS")
+        let sections = ScheduleChannelSections.sections(model.channels)
+        #expect(sections.map(\.broadcastingType) == [BroadcastingType.terrestrial, BroadcastingType.cs])
+        #expect(sections.last.map { ChannelMenuLabel.text($0.channels[0]) } == "296  テスト局CS")
     }
 
     @Test("局名が読めなくても予約の一覧は出す")

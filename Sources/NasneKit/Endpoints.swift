@@ -88,6 +88,12 @@ public enum BroadcastingType {
     public static let bs = 3
     /// 110 度 CS（同上）
     public static let cs = 4
+
+    /// 衛星（BS・CS）か。衛星の番組表は、他 TS の番組表（table_id 0x60〜0x6F）を受け、拡張形式の「番組名」で題名を補う
+    /// （torne mobile HB の衛星の読み方。CS の番組の約 42.5% が他 TS の番組表に載る〔`d953683`〕）
+    public static func isSatellite(_ broadcastingType: Int) -> Bool {
+        broadcastingType == bs || broadcastingType == cs
+    }
 }
 
 // MARK: - WebAPI
@@ -360,7 +366,7 @@ public struct DLNATable: Sendable {
         allRecordingsContainer: "0/video/all",
         recordingItemSeparator: "/pvr?id=",
         liveTunerContainer: "0/video/LiveTuner",
-        liveBandSuffixes: [BroadcastingType.terrestrial: "DTTB", BroadcastingType.bs: "BS"],
+        liveBandSuffixes: [BroadcastingType.terrestrial: "DTTB", BroadcastingType.bs: "BS", BroadcastingType.cs: "CS"],
         mediaFolderContainers: [.video: "0/video/folder", .music: "0/music/folder", .photo: "0/photo/folder"],
         mediaThumbnailConversion: "JPEG_TN")
 }

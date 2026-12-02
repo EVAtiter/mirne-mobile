@@ -146,7 +146,8 @@ enum SyntheticEPG {
         return Data(out)
     }
 
-    /// flags を局ごとに指定した版数表（見出しに件数を書く。flags で版数のブロックの数が変わる：0xC000 は 2 つ、0x8000 は 1 つ、0 は無し）
+    /// flags を局ごとに指定した版数表（見出しに件数を書く。flags で版数のブロックの数が変わる：0xC000 は 2 つ、0x8000 は 1 つ、0 は無し。
+    /// CS の形〔0xA000〕はブロック 1 つの後ろに 4 バイトの末尾が付く）
     /// `version` は版数の並びを埋める値（0xFF なら、番組表が一度も溜まっていない表）
     static func versionTable(records: [(nid: Int, tsid: Int, sid: Int, flags: UInt16)], version: UInt8 = 0) -> Data {
         var out = [UInt8](repeating: 0, count: 12)
@@ -157,6 +158,7 @@ enum SyntheticEPG {
                     UInt8(record.sid >> 8), UInt8(record.sid & 0xFF), UInt8(record.flags >> 8), UInt8(record.flags & 0xFF)]
             let blocks = (record.flags & 0x8000 != 0 ? 1 : 0) + (record.flags & 0x4000 != 0 ? 1 : 0)
             for _ in 0..<blocks { out += [8, 0, 0, 0] + [UInt8](repeating: version, count: 64) }
+            if record.flags & 0x2000 != 0 { out += [0, 0, 0, 0] }
         }
         return Data(out)
     }

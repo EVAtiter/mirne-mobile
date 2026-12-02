@@ -115,6 +115,17 @@ public struct Channel: Sendable, Equatable, Hashable {
         }
     }
 
+    /// データのサービスの serviceType（ARIB。番組表を持たない）
+    public static let dataServiceType = 192
+
+    /// 衛星の番組表で、版数表から EPGGet に頼むサービスか。
+    /// BS はテレビのサービスだけ（今までの形のまま）。CS はデータのサービスのほかを全部頼む：宣伝のサービス（serviceType 165）も
+    /// 公式のクライアントの一括の頼みに入っている（torne mobile HB `d953683`。CS を受信している SIE 製の実測で 56 件）。
+    /// 番組表の列に並べるのは、どちらもテレビのサービスだけ（`GuideLineupModel`）
+    public var requestsSatelliteProgramGuide: Bool {
+        broadcastingType == BroadcastingType.cs ? serviceType != Self.dataServiceType : serviceType == Self.televisionServiceType
+    }
+
     /// BS のネットワーク（original_network_id）
     static let bsNetworkID = 4
 

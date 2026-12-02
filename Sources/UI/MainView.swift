@@ -33,7 +33,7 @@ struct MainView: View {
     @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = false
 
     init(services: NasneServices, liveStatus: LiveStatusMonitor, channels: ChannelCatalog, bsChannels: ChannelCatalog?,
-         bsAvailable: @escaping @MainActor () -> Bool, logos: ChannelLogoModel?, library: LibraryStore?,
+         csChannels: ChannelCatalog?, receives: @escaping @MainActor (Int) -> Bool, logos: ChannelLogoModel?, library: LibraryStore?,
          viewing: ViewingRecorder?, openViewer: (() -> Void)?, openSettings: @escaping () -> Void) {
         self.services = services
         self.openViewer = openViewer
@@ -42,11 +42,12 @@ struct MainView: View {
         _info = State(initialValue: InfoModel(services: services, liveStatus: liveStatus))
         _recordings = State(initialValue: RecordingsModel(services: services, channels: channels, library: library, viewing: viewing,
                                                           liveStatus: liveStatus))
-        _schedules = State(initialValue: SchedulesModel(schedules: services.schedules, channels: channels, bsChannels: bsChannels,
-                                                        bsAvailable: bsAvailable, liveStatus: liveStatus))
+        _schedules = State(initialValue: SchedulesModel(schedules: services.schedules, channels: channels,
+                                                        satelliteChannels: [bsChannels, csChannels].compactMap { $0 },
+                                                        receives: receives, liveStatus: liveStatus))
         _media = State(initialValue: MediaModel(services: services, link: liveStatus))
         _lineup = State(initialValue: GuideLineupModel(
-            channels: channels, bsChannels: bsChannels, logos: logos,
+            channels: channels, bsChannels: bsChannels, csChannels: csChannels, logos: logos,
             showsSubchannels: UserDefaults.standard.bool(forKey: GuideSettingsKey.showsSubchannels)))
     }
 
@@ -218,9 +219,9 @@ struct MainView: View {
         }
     }
 
-    /// 番組表で選べる放送の種類（BS は受信していると分かった台だけ）
+    /// 番組表で選べる放送の種類（BS・CS は受信していると分かった台だけ）
     private var guideBands: [Int] {
-        GuideBands.available(bsReceives: environment.receivesBS)
+        GuideBands.available(bsReceives: environment.receivesBS, csReceives: environment.receivesCS)
     }
 
     /// 番組表の局をライブで見る（視聴の画面を開けなければ無く、局名の欄の視聴のボタンを出さない）
@@ -254,8 +255,9 @@ struct MainView: View {
         Task { await media.reload() }
         Task { await environment.channelLogos?.refresh() }
         Task { await environment.programGuide?.refresh() }
-        // BS を受信しているかは版数表で分かる（受信していなければ EPGGet は送らない。番組表の切り替えも出さない）
+        // BS・CS を受信しているかは版数表で分かる（受信していなければ EPGGet は送らない。番組表の切り替えも出さない）
         Task { await environment.bsProgramGuide?.refresh() }
+        Task { await environment.csProgramGuide?.refresh() }
     }
 
     /// 状態から作る知らせ（nasne を探している・各画面の読み込み中と誤り）。画面を開いていなくても出す。
@@ -325,7 +327,7 @@ struct MainScreen: View {
 
     var body: some View {
         MainView(services: services, liveStatus: liveStatus, channels: channels, bsChannels: environment.bsChannels,
-                 bsAvailable: { [environment] in environment.receivesBS }, logos: environment.channelLogos,
+                 csChannels: environment.csChannels, receives: { [environment] in environment.receives($0) }, logos: environment.channelLogos,
                  library: environment.library, viewing: environment.viewing, openViewer: openViewer,
                  openSettings: { showsSettings = true })
             .id(MainViewIdentity(udn: services.registration.udn, host: services.registration.host))
