@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 // MPEG-2 のピクチャを復号に回すかの判断（VideoToolbox と FFmpeg で共通）
@@ -83,3 +84,26 @@ struct MPEG2PictureCensusTests {
             == "PES 2（2 ピクチャ以上 1）・フィールド構造 上 1・下 0・フレーム構造 1（上が先 1）・プログレッシブ 1・RFF 1・復号の失敗 3")
     }
 }
+
+@Suite("MPEG-2 のピクチャの見出しの読み方")
+struct MPEG2ParserFieldOrderTests {
+    /// ピクチャヘッダ（I）とピクチャ符号化拡張だけの PES。`structure` は picture_structure、`topFieldFirst` は top_field_first の値
+    private func pes(structure: UInt8, topFieldFirst: Bool) -> Data {
+        let pictureHeader: [UInt8] = [0, 0, 1, MPEG2StartCode.picture, 0x00, 0x08, 0xFF, 0xF8]
+        let codingExtension: [UInt8] = [0, 0, 1, MPEG2StartCode.extension, 0x8F, 0xFF, 0xF0 | structure,
+                                        topFieldFirst ? 0x80 : 0x00, 0x00]
+        return Data(pictureHeader + codingExtension)
+    }
+
+    @Test("フレーム構造は top_field_first のまま。フィールド構造は、最初のピクチャが上のフィールドなら上が先")
+    func fieldOrder() {
+        #expect(MPEG2Parser.scan(pes(structure: 3, topFieldFirst: true)).picture?.topFieldFirst == true)
+        #expect(MPEG2Parser.scan(pes(structure: 3, topFieldFirst: false)).picture?.topFieldFirst == false)
+        // フィールド構造では top_field_first は 0（決まり）。BS の DR の上のフィールドから始まる形
+        let top = MPEG2Parser.scan(pes(structure: 1, topFieldFirst: false)).picture
+        #expect(top?.pictureStructure == 1)
+        #expect(top?.topFieldFirst == true)
+        #expect(MPEG2Parser.scan(pes(structure: 2, topFieldFirst: false)).picture?.topFieldFirst == false)
+    }
+}
+

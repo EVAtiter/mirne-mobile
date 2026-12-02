@@ -21,6 +21,11 @@ struct PCPHeader: Sendable, Equatable {
     let contentLength: Int
 
     static let size = 14
+    /// 暗号化していないことを表す E-EMI（コピーの制限の無い放送。CS の無料の局の録画で、nasne がこの値で送ってきた。
+    /// 2026-12-01。暗号を解かずにそのまま渡す）
+    static let copyFreeMode: UInt8 = 0x0
+    /// 次のヘッダの見分けに使う、知っている E-EMI（暗号化していない 0 と、鍵を導けるもの）
+    static var knownModes: Set<UInt8> { DTCPContentKey.supportedModes.union([copyFreeMode]) }
     private static let nonceRange = 2..<10
     private static let lengthRange = 10..<14
 
@@ -40,6 +45,14 @@ struct PCPHeader: Sendable, Equatable {
 /// PCP の content_length の上限（DTCP-IP の仕様、参照実装の値）。これより大きい値は、流れがずれたか
 /// 壊れているので、待ち続けずに誤りにする（torne mobile HB の計画書 §29）
 let pcpMaximumContentLength = 128 * 1024 * 1024
+
+/// 暗号化していない PCP（E-EMI 0）について、診断に出すこと（値は鍵ではない）
+enum PCPCleartextEvent: Sendable, Equatable {
+    /// 暗号化していない PCP を初めて受け取った
+    case firstPacket
+    /// 中身の長さが 16 の倍数でないパケットの後ろに、詰め物があったか（初めて分かったときに 1 回）
+    case padding(Bool)
+}
 
 /// PCP のヘッダのうち、診断に出してよい部分（nonce と鍵は含めない）
 struct PCPHeaderSummary: Sendable, Equatable {
@@ -67,11 +80,17 @@ actor PCPDecryptor {
 
     /// ヘッダを読むたびに呼ぶ（計測用。nonce は渡さない）
     private let onHeader: (@Sendable (PCPHeaderSummary) -> Void)?
+    /// 暗号化していない PCP について分かったことを知らせる（診断用）
+    private let onCleartext: (@Sendable (PCPCleartextEvent) -> Void)?
+    private var reportedCleartext = false
+    private var reportedPadding: Set<Bool> = []
 
     init(keyForLabel: @escaping @Sendable (UInt8) async throws -> [UInt8],
-         onHeader: (@Sendable (PCPHeaderSummary) -> Void)? = nil) {
+         onHeader: (@Sendable (PCPHeaderSummary) -> Void)? = nil,
+         onCleartext: (@Sendable (PCPCleartextEvent) -> Void)? = nil) {
         self.keyForLabel = keyForLabel
         self.onHeader = onHeader
+        self.onCleartext = onCleartext
     }
 
     /// 暗号文を受け取り、この入力で使えるようになった平文の断片を返す（パケットの途中の断片のことも、
@@ -100,6 +119,17 @@ actor PCPDecryptor {
                     packetsDecrypted += 1
                     continue
                 }
+                if header.encryptionMode == PCPHeader.copyFreeMode {
+                    if !reportedCleartext {
+                        reportedCleartext = true
+                        onCleartext?(.firstPacket)
+                    }
+                    packet = PacketState(decryptor: nil, cipherRemaining: header.contentLength,
+                                         plainRemaining: header.contentLength,
+                                         paddingToResolve: paddedLength - header.contentLength,
+                                         label: header.exchangeKeyLabel, nonce: header.nonce)
+                    continue
+                }
                 let exchangeKey = try await keyForLabel(header.exchangeKeyLabel)
                 let derived = try DTCPContentKey.derive(exchangeKey: exchangeKey, encryptionMode: header.encryptionMode,
                                                         nonce: header.nonce)
@@ -107,11 +137,41 @@ actor PCPDecryptor {
                                      cipherRemaining: paddedLength, plainRemaining: header.contentLength)
                 continue
             }
+            if current.decryptor == nil {
+                // 暗号化していないパケット：中身は届いた分をそのまま渡す
+                if current.plainRemaining > 0 {
+                    let emit = min(available, current.plainRemaining)
+                    guard emit > 0 else { break }
+                    out.append(Data(pending[cursor..<(cursor + emit)]))
+                    cursor += emit
+                    plaintextBytes += emit
+                    current.plainRemaining -= emit
+                    current.cipherRemaining -= emit
+                    packet = current
+                    if current.plainRemaining > 0 { break }
+                }
+                // 中身の後ろ：16 の倍数でない長さのとき、詰め物があるかは測れていないので、次のヘッダの在りかで決める
+                if let padding = current.paddingToResolve, padding > 0 {
+                    guard pending.endIndex - cursor >= padding + PCPHeader.size else { break }
+                    let withoutPadding = pending[cursor..<(cursor + PCPHeader.size)]
+                    let withPadding = pending[(cursor + padding)..<(cursor + padding + PCPHeader.size)]
+                    guard let padded = Self.resolvePadding(withoutPadding: withoutPadding, withPadding: withPadding,
+                                                           label: current.label, nonce: current.nonce) else {
+                        throw DTCPError(.parse, "dtcp:pcp", "the next PCP header was not found after a cleartext packet",
+                                        code: "E-EMI 0x0・詰め物 不明")
+                    }
+                    if padded { cursor += padding }
+                    if reportedPadding.insert(padded).inserted { onCleartext?(.padding(padded)) }
+                }
+                packet = nil
+                packetsDecrypted += 1
+                continue
+            }
             // パケットの中：手元にある 16 バイトの区切りまでを復号する。最後のブロックも同じように復号し、
             // 詰め物の端は平文の残りの数で切る（パケットごとに長さで切る参照実装と同じ結果）
             let blocks = min(available, current.cipherRemaining) / DTCPAES.blockSize * DTCPAES.blockSize
             guard blocks > 0 else { break }
-            let plain = try current.decryptor.decrypt(pending, range: cursor..<(cursor + blocks))
+            let plain = try current.decryptor!.decrypt(pending, range: cursor..<(cursor + blocks))
             cursor += blocks
             current.cipherRemaining -= blocks
             let emit = min(blocks, current.plainRemaining)
@@ -130,12 +190,38 @@ actor PCPDecryptor {
         return out
     }
 
-    /// 復号中のパケットの CBC の状態
+    /// 暗号化していないパケットの後ろに詰め物があるかを、次のヘッダの在りかで決める（決められなければ nil）。
+    ///
+    /// まず、ヘッダとして読めて（パケットの種類と暗号の種類が 0・E-EMI が知っている値・長さが上限以内）、
+    /// 鍵のラベルと nonce が今のパケットと同じものを探す（続くパケットは、ふつう同じラベルと nonce で来る）。
+    /// 0 で埋めた詰め物は、詰め物の頭から読むとヘッダの形に見えてしまうので、ヘッダの形だけでは決めない。
+    /// 片方だけがそうなら、それに決める。どちらも当たらなければ、ヘッダの形だけで片方に決まるときに限って決める
+    static func resolvePadding(withoutPadding: Data, withPadding: Data, label: UInt8, nonce: [UInt8]) -> Bool? {
+        func header(_ bytes: Data) -> PCPHeader? {
+            guard let header = try? PCPHeader.parse(bytes), PCPHeader.knownModes.contains(header.encryptionMode),
+                  header.contentLength <= pcpMaximumContentLength else { return nil }
+            return header
+        }
+        let candidates = [header(withoutPadding), header(withPadding)]
+        let continuing = candidates.map { $0.map { $0.exchangeKeyLabel == label && $0.nonce == nonce } ?? false }
+        if continuing[0] != continuing[1] { return continuing[1] }
+        let shaped = candidates.map { $0 != nil }
+        if !continuing[0], shaped[0] != shaped[1] { return shaped[1] }
+        return nil
+    }
+
+    /// 復号中のパケットの状態
     private struct PacketState {
-        let decryptor: AESCBCDecryptor
+        /// CBC の状態。暗号化していないパケット（E-EMI 0）は nil
+        let decryptor: AESCBCDecryptor?
         /// このパケットのまだ使っていない暗号文のバイト数（詰め物を含む）
         var cipherRemaining: Int
         /// このパケットのまだ渡していない平文のバイト数（詰め物を除く）
         var plainRemaining: Int
+        /// 暗号化していないパケットで、中身の後ろの詰め物があるかをまだ決めていない長さ（16 の倍数なら 0）
+        var paddingToResolve: Int? = nil
+        /// 暗号化していないパケットの鍵のラベルと nonce（次のヘッダの見分けに使う）
+        var label: UInt8 = 0
+        var nonce: [UInt8] = []
     }
 }

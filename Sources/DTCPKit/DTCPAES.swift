@@ -130,6 +130,9 @@ struct DTCPContentKey: Sendable {
         0xC: "a3806f971635c1796deaed24",
     ]
 
+    /// 鍵を導ける E-EMI
+    static var supportedModes: Set<UInt8> { Set(constants.keys) }
+
     /// IV の導出に使う定数（pydtcpip の値）
     private static let ivConstant = DTCPBytes.fromHex("95dc3a449028eb3c")!
 

@@ -17,6 +17,13 @@ enum MPEG2StartCode {
     static let pictureCodingExtension: UInt8 = 8
 }
 
+/// picture_structure の値（ISO/IEC 13818-2）
+enum MPEG2PictureStructure {
+    static let topField: UInt8 = 1
+    static let bottomField: UInt8 = 2
+    static let frame: UInt8 = 3
+}
+
 /// シーケンスヘッダ（＋シーケンス拡張）から読んだもの。変わったら復号器を作り直す。
 public struct MPEG2Sequence: Sendable, Equatable {
     public var width: Int
@@ -43,8 +50,9 @@ public struct MPEG2PictureInfo: Sendable, Equatable {
 
     public var codingType: CodingType
     public var temporalReference: Int
-    /// 3 = フレーム構造。1・2 はフィールド構造（地上波ではまず無い）
-    public var pictureStructure: UInt8 = 3
+    /// 3 = フレーム構造。1・2 はフィールド構造（地上波ではまず無い。BS の DR では動きの大きい場面で使われる）
+    public var pictureStructure: UInt8 = MPEG2PictureStructure.frame
+    /// 上のフィールドを先に出すか。フィールド構造のピクチャでは、最初のピクチャが上のフィールドかどうか
     public var topFieldFirst = true
     public var repeatFirstField = false
     public var progressiveFrame = false
@@ -65,18 +73,12 @@ struct MPEG2PictureCensus: Sendable {
     private var progressiveFrames = 0
     private var repeatFirstField = 0
 
-    /// picture_structure の値（ISO/IEC 13818-2）
-    private enum Structure {
-        static let topField: UInt8 = 1
-        static let bottomField: UInt8 = 2
-    }
-
     mutating func count(_ picture: MPEG2PictureInfo, pictureCount: Int) {
         pes += 1
         if pictureCount > 1 { multiPicturePES += 1 }
         switch picture.pictureStructure {
-        case Structure.topField: topFieldPictures += 1
-        case Structure.bottomField: bottomFieldPictures += 1
+        case MPEG2PictureStructure.topField: topFieldPictures += 1
+        case MPEG2PictureStructure.bottomField: bottomFieldPictures += 1
         default:
             framePictures += 1
             if picture.topFieldFirst { topFieldFirst += 1 }
@@ -129,8 +131,15 @@ enum MPEG2Parser {
                         sequence!.width |= (Int(byte(1) & 1) << 1 | Int(byte(2) >> 7)) << 12
                         sequence!.height |= Int((byte(2) >> 5) & 3) << 12
                     } else if identifier == MPEG2StartCode.pictureCodingExtension, picture != nil, pictures == 1 {
-                        picture!.pictureStructure = byte(2) & 3
-                        picture!.topFieldFirst = byte(3) >> 7 == 1
+                        let structure = byte(2) & 3
+                        picture!.pictureStructure = structure
+                        // フィールド構造のピクチャでは top_field_first は 0 と決まっていて（ISO/IEC 13818-2）、先に出すのは
+                        // 先に符号化したほうのフィールド（PES の最初のピクチャ）。値をそのまま読むと「下が先」になり、
+                        // 上が先の BS の映像で 2 つのフィールドを逆の順に描いて、動く物に残像が出た（2026-12-01。
+                        // BS の DR では動きの大きい場面がフィールド構造で、地上波には無い）
+                        picture!.topFieldFirst = structure == MPEG2PictureStructure.frame
+                            ? byte(3) >> 7 == 1
+                            : structure == MPEG2PictureStructure.topField
                         picture!.repeatFirstField = (byte(3) >> 1) & 1 == 1
                         picture!.progressiveFrame = byte(4) >> 7 == 1
                     }

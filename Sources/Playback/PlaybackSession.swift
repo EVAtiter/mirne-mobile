@@ -139,7 +139,16 @@ final class PlaybackSession: @unchecked Sendable {
             state.withLock { $0.responded = true }
 
             stage = .receiving
-            let decryptor = PCPDecryptor(keyForLabel: { try await keySource.key(for: $0) }, onHeader: { _ in })
+            let diagnostics = diagnostics
+            let decryptor = PCPDecryptor(keyForLabel: { try await keySource.key(for: $0) }, onHeader: { _ in },
+                                         onCleartext: { event in
+                switch event {
+                case .firstPacket:
+                    diagnostics(.playback, "暗号化していない PCP（E-EMI 0x0）を受け取った。そのまま渡す")
+                case .padding(let padded):
+                    diagnostics(.playback, "暗号化していない PCP の後ろの詰め物: \(padded ? "あり" : "なし")")
+                }
+            })
             let feeder = RecordingFeeder(engine: engine)
             var iterator = body.chunks.makeAsyncIterator()
             while true {

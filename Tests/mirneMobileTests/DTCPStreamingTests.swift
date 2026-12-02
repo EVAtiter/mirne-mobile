@@ -118,4 +118,50 @@ func pattern(_ length: Int, seed: Int) -> [UInt8] {
         let decryptor = PCPDecryptor { _ in key }
         await #expect(throws: DTCPError.self) { try await decryptor.add(Data(header)) }
     }
+
+    /// 暗号化していない（E-EMI 0）パケット：ヘッダ + 中身（`padded` なら 16 の倍数まで 0 で埋める）
+    private func cleartextPacket(_ plain: [UInt8], nonce: [UInt8], padded: Bool) -> [UInt8] {
+        let length = UInt32(plain.count)
+        let header: [UInt8] = [0x00, label] + nonce
+            + [UInt8(length >> 24), UInt8(truncatingIfNeeded: length >> 16), UInt8(truncatingIfNeeded: length >> 8),
+               UInt8(truncatingIfNeeded: length)]
+        let padding = padded ? (plain.count + 15) / 16 * 16 - plain.count : 0
+        return header + plain + [UInt8](repeating: 0, count: padding)
+    }
+
+    @Test("暗号化していない E-EMI 0 は、暗号を解かずにそのまま渡す。後ろの詰め物の有無は次のヘッダで見分ける",
+          arguments: [false, true])
+    func cleartextPacketsPassThrough(padded: Bool) async throws {
+        // 16 の倍数でない長さ（詰め物の有無が効く）・16 の倍数の長さ・最後にもう 1 つ
+        let first = pattern(1000, seed: 1), second = pattern(192 * 5, seed: 2), third = pattern(333, seed: 3)
+        let wire = cleartextPacket(first, nonce: nonceA, padded: padded) + cleartextPacket(second, nonce: nonceA, padded: padded)
+            + cleartextPacket(third, nonce: nonceA, padded: padded)
+        let events = CleartextEvents()
+        let decryptor = PCPDecryptor(keyForLabel: { _ in Issue.record("鍵を頼んだ"); return [] },
+                                     onCleartext: { events.append($0) })
+        var output = Data()
+        var offset = 0
+        while offset < wire.count {
+            let end = min(offset + 97, wire.count)   // 区切りがパケットの途中にも来るように
+            for piece in try await decryptor.add(Data(wire[offset..<end])) { output.append(piece) }
+            offset = end
+        }
+        #expect(Array(output) == first + second + third)
+        #expect(events.all == [.firstPacket, .padding(padded)])
+    }
+
+    @Test("次のヘッダの在りかで詰め物を見分けられなければ、待ち続けずに誤りにする")
+    func cleartextWithoutAFollowingHeaderIsAnError() async throws {
+        let wire = cleartextPacket(pattern(100, seed: 4), nonce: nonceA, padded: false) + pattern(64, seed: 9).map { $0 | 0xF0 }
+        let decryptor = PCPDecryptor { _ in [] }
+        await #expect(throws: DTCPError.self) { try await decryptor.add(Data(wire)) }
+    }
+}
+
+/// 暗号化していない PCP の知らせを集める（試験用）
+private final class CleartextEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [PCPCleartextEvent] = []
+    func append(_ event: PCPCleartextEvent) { lock.withLock { events.append(event) } }
+    var all: [PCPCleartextEvent] { lock.withLock { events } }
 }
