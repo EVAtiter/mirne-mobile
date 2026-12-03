@@ -60,6 +60,27 @@ enum GuideLayout {
     static let overscanRows = 1
     /// 送った量がまだ分からないうちに作る行の数（開いた直後。すぐに見えている行へ置き換わる）
     static let initialRows = 8
+    /// 番組表の中身の幅（時刻の列の幅の空きと、全部の局の列）
+    static func contentWidth(stations: Int) -> CGFloat {
+        rulerWidth + columnWidth * CGFloat(stations)
+    }
+
+    /// 局の列 `index` の左端（中身の左端から。時刻の列の幅の空きの右）
+    static func columnOffset(_ index: Int) -> CGFloat {
+        rulerWidth + columnWidth * CGFloat(index)
+    }
+
+    /// 横に `offsetX` 送り、幅 `width` が見えているときに作る局の列（左右に `overscanColumns` の余分。局の数では切らない）
+    static func visibleColumns(offsetX: CGFloat, width: CGFloat) -> Range<Int> {
+        let first = Int(((offsetX - rulerWidth) / columnWidth).rounded(.down)) - overscanColumns
+        let last = Int(((offsetX + width - rulerWidth) / columnWidth).rounded(.up)) + overscanColumns
+        return max(first, 0)..<max(last, max(first, 0))
+    }
+
+    /// 画面に見えている局の列の左右に、余分に作っておく列の数（行の `overscanRows` と同じ考え方）
+    static let overscanColumns = 1
+    /// 送った量がまだ分からないうちに作る列の数（開いた直後。広い窓でも足りる数。すぐに見えている列へ置き換わる）
+    static let initialColumns = 12
 }
 
 /// 狭い幅の番組表（iPhone の縦向きなど）
@@ -441,7 +462,7 @@ struct GuideView: View {
         // 送った量だけを時刻の列・上の操作・作る行の範囲へ渡す（この値を読むのはその 3 つだけなので、番組の欄は描き直さない）
         .onScrollGeometryChange(for: GuideScrollGeometry.self) {
             GuideScrollGeometry(offset: CGPoint(x: $0.contentOffset.x + $0.contentInsets.leading, y: $0.contentOffset.y + $0.contentInsets.top),
-                                viewportHeight: $0.containerSize.height)
+                                viewportSize: $0.containerSize)
         } action: { old, geometry in
             scroll.update(geometry, dayCount: table.days.count, hourCount: table.hours.count)
         }
@@ -455,50 +476,59 @@ struct GuideView: View {
         // ほかの局に番組表があるのに無い局は、nasne が番組表を返さない局（版数表に載っていない）。
         // どの局にも無ければ、まだ取っていないだけ（mirne mobile で足した。mirne は「未取得」だけ）
         let hasAnyCoverage = table.stations.contains { $0.coverage != nil }
-        return HStack(spacing: 0) {
-            Color.clear.frame(width: GuideLayout.rulerWidth)
-            ForEach(table.stations) { station in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        if let key = station.entry.remoteControlKey {
-                            Text("\(key)").scaledFont(.headline, monospacedDigit: true).foregroundStyle(.secondary)
-                        }
-                        if let logo = logoImages[station.entry.serviceID] {
-                            logo.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                                .frame(height: GuideLayout.logoHeight)
-                                .accessibilityHidden(true)
-                        }
-                        Text(station.entry.serviceName).scaledFont(.headline).lineLimit(1)
-                        if let live {
-                            // 局名の欄の端の視聴のボタン（局名そのものを押しても視聴は始めない）
-                            Spacer(minLength: 0)
-                            let availability = live.model.availability(of: station.entry)
-                            Button { live.watch(station.entry) } label: { Image(systemName: LiveSymbol.watch) }
-                                .buttonStyle(.borderless)
-                                .disabled(availability.isUnavailable || link != .online)
-                                .help(GuideLive.help(availability))
-                                .accessibilityLabel("この局をライブで見る")
-                        }
-                    }
-                    // 狭い幅では取得の時刻を省く（2026-11-23。番組表の無い局・まだ取っていない局の断りは残す）
-                    if !(compact && station.coverage != nil) {
-                        Text(station.coverage.map { "取得 \(ProgramGuide.receivedLabel($0.lastReceived))" }
-                             ?? (hasAnyCoverage ? "nasne の番組表なし" : "未取得"))
-                            .scaledFont(.caption)
-                            .foregroundStyle(.secondary)
-                            // 局の欄の中央に置く（2026-11-23。局名の行は左寄せのまま）
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
+        // 見えている列の局名だけを作る（列の位置は計算で決め、番組の欄と揃える。全部の列の幅の空きで送れる範囲を保つ）
+        return GuideVisibleColumns(scroll: scroll, count: table.stations.count) { columns in
+            ZStack(alignment: .topLeading) {
+                Color.clear.frame(width: GuideLayout.contentWidth(stations: table.stations.count), height: 0)
+                ForEach(Array(columns), id: \.self) { index in
+                    stationHeader(table.stations[index], hasAnyCoverage: hasAnyCoverage)
+                        .alignmentGuide(.leading) { _ in -GuideLayout.columnOffset(index) }
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .frame(width: GuideLayout.columnWidth, alignment: .leading)
-                .overlay(alignment: .leading) { GuideRule(axis: .vertical) }
             }
         }
         .background(GuideLayout.frameBackground)
         .overlay(alignment: .bottom) { GuideRule(axis: .horizontal) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+    }
+
+    /// 局名の欄 1 つ（リモコンキー・ロゴ・局名・視聴のボタンと、取得の時刻または番組表の無い断り）
+    private func stationHeader(_ station: GuideStation, hasAnyCoverage: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                if let key = station.entry.remoteControlKey {
+                    Text("\(key)").scaledFont(.headline, monospacedDigit: true).foregroundStyle(.secondary)
+                }
+                if let logo = logoImages[station.entry.serviceID] {
+                    logo.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                        .frame(height: GuideLayout.logoHeight)
+                        .accessibilityHidden(true)
+                }
+                Text(station.entry.serviceName).scaledFont(.headline).lineLimit(1)
+                if let live {
+                    // 局名の欄の端の視聴のボタン（局名そのものを押しても視聴は始めない）
+                    Spacer(minLength: 0)
+                    let availability = live.model.availability(of: station.entry)
+                    Button { live.watch(station.entry) } label: { Image(systemName: LiveSymbol.watch) }
+                        .buttonStyle(.borderless)
+                        .disabled(availability.isUnavailable || link != .online)
+                        .help(GuideLive.help(availability))
+                        .accessibilityLabel("この局をライブで見る")
+                }
+            }
+            // 狭い幅では取得の時刻を省く（2026-11-23。番組表の無い局・まだ取っていない局の断りは残す）
+            if !(compact && station.coverage != nil) {
+                Text(station.coverage.map { "取得 \(ProgramGuide.receivedLabel($0.lastReceived))" }
+                     ?? (hasAnyCoverage ? "nasne の番組表なし" : "未取得"))
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                    // 局の欄の中央に置く（2026-11-23。局名の行は左寄せのまま）
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .frame(width: GuideLayout.columnWidth, alignment: .leading)
+        .overlay(alignment: .leading) { GuideRule(axis: .vertical) }
     }
 
     /// 左上の角（時刻の列の上・局名の行の左）。スクロールの外から重ね、横に送った局名が時刻の列の上へ入り込まないようにする。
@@ -568,10 +598,11 @@ struct GuideView: View {
         let stations = lineup.lineup
         let services = stations.map(\.guideServiceKey)
         // 範囲の終わりは持っている番組で決まるので、始まりから先をすべて読む（番組表は nasne から 8 日分ほど）
-        let schedules = await guide.store.schedules(of: services, overlapping: start..<Date.distantFuture)
-            .map { $0.normalizingBroadcastMarks() }
+        let read = await guide.store.schedules(of: services, overlapping: start..<Date.distantFuture)
+        // 番組マークの正規化も画面の外で行う（CS の 9 千件ほどで 0.07 秒。2026-12-03 に測った）
         let (built, index) = await Task.detached(priority: .userInitiated) {
-            (GuideTable.build(start: start, lineup: stations, schedules: schedules),
+            let schedules = read.map { $0.normalizingBroadcastMarks() }
+            return (GuideTable.build(start: start, lineup: stations, schedules: schedules),
              ProgramSearchIndex(sources: zip(stations, schedules).map { ProgramSearchIndex.Source(channel: $0, events: $1.events) }))
         }.value
         // 読み始めた後で取り消されても、読んだ結果は新しいので使う（次々に合図が来ると、取り消してばかりで表が変わらなくなる）。
@@ -801,13 +832,26 @@ private struct GuideToolbar: View {
     }
 }
 
-/// 送った量と、見えている高さ
-private struct GuideScrollGeometry: Equatable {
-    var offset: CGPoint
-    var viewportHeight: CGFloat
+/// 見えている局の列を読んで中身を作る。送った量を読むのはこの小さな view だけにし、番組表の画面全体を描き直さない
+private struct GuideVisibleColumns<Content: View>: View {
+    let scroll: GuideScrollState
+    /// 局の数（作る列をこの数に切る）
+    let count: Int
+    @ViewBuilder let content: (Range<Int>) -> Content
+
+    var body: some View {
+        content(scroll.visibleColumns.clamped(to: 0..<count))
+    }
 }
 
-/// 送った量。番組表の本体は読まず、時刻の列（`y`）・上の操作（`visibleDay`）・行の並び（`visibleRows`）だけが読む（読む view だけが描き直される）
+/// 送った量と、見えている大きさ
+private struct GuideScrollGeometry: Equatable {
+    var offset: CGPoint
+    var viewportSize: CGSize
+}
+
+/// 送った量。番組表の本体は読まず、時刻の列（`y`）・上の操作（`visibleDay`）・行の並び（`visibleRows`）・局の列（`visibleColumns`）だけが読む
+/// （読む view だけが描き直される）
 @MainActor
 @Observable
 private final class GuideScrollState {
@@ -819,6 +863,9 @@ private final class GuideScrollState {
     var visibleDay = 0
     /// 作る行（見えている行と前後の余分）。行の区切りを越えたときだけ変わる
     var visibleRows = 0..<GuideLayout.initialRows
+    /// 作る局の列（見えている列と左右の余分）。列の区切りを越えたときだけ変わる。局の数では切らない（放送の種類を替えて局の数が
+    /// 変わっても、送った量が変わらなければ呼ばれないので、使う側で局の数に切る）
+    var visibleColumns = 0..<GuideLayout.initialColumns
 
     func update(_ geometry: GuideScrollGeometry, dayCount: Int, hourCount: Int) {
         y = geometry.offset.y
@@ -827,9 +874,11 @@ private final class GuideScrollState {
         if day != visibleDay { visibleDay = day }
         // 行は局名の行の下から始まるので、見えている範囲は送った量から見えている高さまで（局名の行のぶんは余分の行で足りる）
         let first = Int((geometry.offset.y / GuideLayout.hourHeight).rounded(.down)) - GuideLayout.overscanRows
-        let last = Int(((geometry.offset.y + geometry.viewportHeight) / GuideLayout.hourHeight).rounded(.up)) + GuideLayout.overscanRows
+        let last = Int(((geometry.offset.y + geometry.viewportSize.height) / GuideLayout.hourHeight).rounded(.up)) + GuideLayout.overscanRows
         let rows = min(max(first, 0), hourCount)..<min(max(last, 0), hourCount)
         if rows != visibleRows { visibleRows = rows }
+        let columns = GuideLayout.visibleColumns(offsetX: geometry.offset.x, width: geometry.viewportSize.width)
+        if columns != visibleColumns { visibleColumns = columns }
     }
 }
 
@@ -852,14 +901,15 @@ private struct GuideRows: View {
 
     var body: some View {
         let rows = scroll.visibleRows.clamped(to: 0..<table.hours.count)
+        let columns = scroll.visibleColumns.clamped(to: 0..<table.stations.count)
         ZStack(alignment: .topLeading) {
             // 全部の行の大きさの空き（送れる範囲を決める）
             Color.clear
-                .frame(width: GuideLayout.rulerWidth + GuideLayout.columnWidth * CGFloat(table.stations.count),
+                .frame(width: GuideLayout.contentWidth(stations: table.stations.count),
                        height: GuideLayout.hourHeight * CGFloat(table.hours.count))
             ForEach(Array(rows), id: \.self) { hour in
                 GuideHourRow(hour: hour, start: table.span.start.addingTimeInterval(TimeInterval(hour) * 3600),
-                             stations: table.stations, cells: table.hours[hour], now: now,
+                             stations: table.stations, columns: columns, cells: table.hours[hour], now: now,
                              genreStyle: genreStyle, palette: palette, marks: marks, pressed: pressed) { station, placement in
                     // 番組を押したら詳細のシートを出す（選局はまだ無い。mirne mobile で足した）
                     select(station, placement)
@@ -886,6 +936,8 @@ private struct GuideHourRow: View, Equatable {
     /// この行の始まりの時刻
     let start: Date
     let stations: [GuideStation]
+    /// 作る局の列（見えている列と左右の余分。`stations` の番号）
+    let columns: Range<Int>
     /// 局ごとの、この 1 時間にかかる番組
     let cells: [[GuidePlacement]]
     let now: Date
@@ -902,7 +954,7 @@ private struct GuideHourRow: View, Equatable {
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.hour == rhs.hour && lhs.start == rhs.start && lhs.now == rhs.now && lhs.stations == rhs.stations
-            && lhs.cells == rhs.cells && lhs.genreStyle == rhs.genreStyle && lhs.palette == rhs.palette && lhs.marks == rhs.marks
+            && lhs.columns == rhs.columns && lhs.cells == rhs.cells && lhs.genreStyle == rhs.genreStyle && lhs.palette == rhs.palette && lhs.marks == rhs.marks
             && lhs.pressed == rhs.pressed
     }
 
@@ -910,14 +962,18 @@ private struct GuideHourRow: View, Equatable {
     private var startMinutes: Double { Double(hour * 60) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            // 時刻の列の幅の空き（時刻の列そのものはスクロールの外に重ねる）
-            Color.clear.frame(width: GuideLayout.rulerWidth)
-            ForEach(stations.indices, id: \.self) { index in
+        // 見えている列の欄だけを作る（時刻の列の幅の空きの右から、列の番号で位置を決める。時刻の列そのものはスクロールの外に重ねる）。
+        // 前は全部の局の欄を並べていて、局の多い BS・CS で、放送の種類を替えた直後と縦に送ったときに待たされた（2026-12-03）
+        ZStack(alignment: .topLeading) {
+            // 位置の基準（中身の左端から全部の列の幅）。これが無いと、作った列のかたまりの左端が行の左端に寄せられ、
+            // 列が左へずれて右の局が空いた（2026-12-03 に確かめで見つかった）
+            Color.clear.frame(width: GuideLayout.contentWidth(stations: stations.count), height: GuideLayout.hourHeight)
+            ForEach(Array(columns), id: \.self) { index in
                 cell(stations[index], index: index, placements: cells.indices.contains(index) ? cells[index] : [])
+                    .alignmentGuide(.leading) { _ in -GuideLayout.columnOffset(index) }
             }
         }
-        .frame(height: GuideLayout.hourHeight, alignment: .top)
+        .frame(width: GuideLayout.contentWidth(stations: stations.count), height: GuideLayout.hourHeight, alignment: .topLeading)
         .overlay(alignment: .topLeading) {
             if let y = Self.nowOffset(now, from: start, within: 3600) {
                 GuideNowLine(width: nil).offset(y: y)
