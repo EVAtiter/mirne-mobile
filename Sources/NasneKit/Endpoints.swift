@@ -438,7 +438,7 @@ public struct XSRSRequestVocabulary: Sendable {
         case .daily: repeats.daily
         case .mondayToSaturday: repeats.mondayToSaturday
         case .mondayToFriday: repeats.mondayToFriday
-        case .weekly(let weekday): repeats.weeklyPrefix + String(weekday)
+        case .weekly(let weekday): repeats.weeklyPrefix + String(repeats.weeklyNumber(of: weekday))
         }
     }
 
@@ -451,9 +451,9 @@ public struct XSRSRequestVocabulary: Sendable {
         case repeats.mondayToSaturday: return .mondayToSaturday
         case repeats.mondayToFriday: return .mondayToFriday
         default:
-            // 毎週は接頭辞と曜日 1 桁（日曜 0〜土曜 6）
+            // 毎週は接頭辞と曜日の数 1 桁（月曜 1〜土曜 6・日曜 7）
             guard value.hasPrefix(repeats.weeklyPrefix), value.count == repeats.weeklyPrefix.count + 1,
-                  let weekday = Int(value.dropFirst(repeats.weeklyPrefix.count)), ScheduleRepeat.weekdays.contains(weekday)
+                  let number = Int(value.dropFirst(repeats.weeklyPrefix.count)), let weekday = repeats.weekday(ofWeeklyNumber: number)
             else { return nil }
             return .weekly(weekday: weekday)
         }
@@ -526,8 +526,23 @@ public struct ScheduleRepeatValues: Sendable {
     public let daily: String
     public let mondayToSaturday: String
     public let mondayToFriday: String
-    /// 毎週（この後に 1 回目の曜日の数〔日曜 0〜土曜 6〕が付く）
+    /// 毎週（この後に 1 回目の曜日の数が付く。月曜 1〜土曜 6 は `ScheduleRepeat` の曜日と同じ数で、日曜だけ `weeklySundayNumber`）
     public let weeklyPrefix: String
+    /// 毎週の日曜の数。nasne は日曜を 0 ではなく 7 で表す：公式の torne® mobile で作った日曜の毎週の予約は `w7` で、
+    /// `w0` で作ろうとすると 803 で断られる（2026-12-07）
+    public let weeklySundayNumber: Int
 
-    static let base = ScheduleRepeatValues(once: "1", daily: "d", mondayToSaturday: "w16", mondayToFriday: "w15", weeklyPrefix: "w")
+    static let base = ScheduleRepeatValues(once: "1", daily: "d", mondayToSaturday: "w16", mondayToFriday: "w15", weeklyPrefix: "w",
+                                           weeklySundayNumber: 7)
+
+    /// 曜日（日曜 0〜土曜 6）から、毎週の値に付ける数
+    public func weeklyNumber(of weekday: Int) -> Int {
+        weekday == ScheduleRepeat.sunday ? weeklySundayNumber : weekday
+    }
+
+    /// 毎週の値に付いた数から曜日（日曜 0〜土曜 6）。知らない数（0 を含む）は nil
+    public func weekday(ofWeeklyNumber number: Int) -> Int? {
+        if number == weeklySundayNumber { return ScheduleRepeat.sunday }
+        return number != ScheduleRepeat.sunday && ScheduleRepeat.weekdays.contains(number) ? number : nil
+    }
 }

@@ -196,8 +196,10 @@ public enum ScheduleRepeat: Sendable, Hashable {
     /// 毎週（1 回目の曜日。日曜 0〜土曜 6）
     case weekly(weekday: Int)
 
-    /// 曜日の数の範囲（日曜 0〜土曜 6）
+    /// 曜日の数の範囲（日曜 0〜土曜 6。nasne へ送る数とは日曜だけ違う。`ScheduleRepeatValues.weeklyNumber(of:)`）
     public static let weekdays = 0...6
+    /// 日曜の曜日の数
+    public static let sunday = 0
 
     /// 選べる 5 つ（公式と同じ並び。毎週は `start` の曜日）
     public static func choices(startingAt start: Date) -> [ScheduleRepeat] {

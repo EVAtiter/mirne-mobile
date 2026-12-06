@@ -18,9 +18,9 @@ import Foundation
 enum RepeatScheduleCommand {
     /// 送った後に読み直すまでの間（すぐの読み直しに加えて、遅れて変わらないかを見る）
     static let recheckDelay: Duration = .seconds(2)
-    /// 受け付ける繰り返しの値（公式のアプリで作った予約で読んだ形：d = 毎日・w + 曜日〔日曜 0〕1 桁 = 毎週・2 桁 = その曜日からその曜日まで。
+    /// 受け付ける繰り返しの値（公式のアプリで作った予約で読んだ形：d = 毎日・w + 曜日〔月曜 1〜土曜 6・日曜 7〕1 桁 = 毎週・2 桁 = その曜日からその曜日まで。
     /// 1 = 一回録画〔こちらが空で作った予約は 1 で保存されていた〕。繰り返しから一回録画へ戻す変更を測るために足した）
-    static let conditionPattern = "^(1|d|w[0-6]{1,2})$"
+    static let conditionPattern = "^(1|d|w[1-7]|w[0-6]{2})$"
 
     static func run() async throws {
         guard let at = option("--at") else { fail("--at \"yyyy-MM-dd HH:mm\"（日本時間で予約の始まる分）で試しの予約を指定する") }

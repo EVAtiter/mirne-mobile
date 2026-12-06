@@ -881,7 +881,7 @@ struct ScheduleMarksTests {
 @MainActor
 @Suite("繰り返しの予約")
 struct ScheduleRepeatTests {
-    @Test("値の表：毎日 d・月〜土 w16・月〜金 w15・毎週 w と曜日。作るときの一回録画は空、変更で戻すときは 1。読むときは空と 1 が一回録画、知らない値は nil")
+    @Test("値の表：毎日 d・月〜土 w16・月〜金 w15・毎週 w と曜日（月 1〜土 6・日 7）。作るときの一回録画は空、変更で戻すときは 1。読むときは空と 1 が一回録画、知らない値は nil")
     func vocabulary() {
         let xsrs = NasneProfiles.standard.xsrs
         #expect(xsrs.conditionID(.once, creating: true) == "")
@@ -890,13 +890,24 @@ struct ScheduleRepeatTests {
         #expect(xsrs.conditionID(.mondayToSaturday, creating: true) == "w16")
         #expect(xsrs.conditionID(.mondayToFriday, creating: false) == "w15")
         #expect(xsrs.conditionID(.weekly(weekday: 2), creating: true) == "w2")
+        #expect(xsrs.conditionID(.weekly(weekday: 1), creating: true) == "w1")
+        #expect(xsrs.conditionID(.weekly(weekday: 6), creating: false) == "w6")
+        #expect(xsrs.conditionID(.weekly(weekday: ScheduleRepeat.sunday), creating: true) == "w7")
+        #expect(xsrs.conditionID(.weekly(weekday: ScheduleRepeat.sunday), creating: false) == "w7")
         #expect(xsrs.scheduleRepeat(conditionID: "") == .once)
         #expect(xsrs.scheduleRepeat(conditionID: "1") == .once)
         #expect(xsrs.scheduleRepeat(conditionID: "d") == .daily)
         #expect(xsrs.scheduleRepeat(conditionID: "w16") == .mondayToSaturday)
         #expect(xsrs.scheduleRepeat(conditionID: "w15") == .mondayToFriday)
-        #expect(xsrs.scheduleRepeat(conditionID: "w0") == .weekly(weekday: 0))
-        #expect(xsrs.scheduleRepeat(conditionID: "w7") == nil)
+        #expect(xsrs.scheduleRepeat(conditionID: "w7") == .weekly(weekday: ScheduleRepeat.sunday))
+        #expect(xsrs.scheduleRepeat(conditionID: "w1") == .weekly(weekday: 1))
+        #expect(xsrs.scheduleRepeat(conditionID: "w6") == .weekly(weekday: 6))
+        #expect(xsrs.scheduleRepeat(conditionID: "w0") == nil)
+        #expect(xsrs.scheduleRepeat(conditionID: "w8") == nil)
+        // 送る値と読む値が行き来する（7 つの曜日すべて）
+        for weekday in ScheduleRepeat.weekdays {
+            #expect(xsrs.scheduleRepeat(conditionID: xsrs.conditionID(.weekly(weekday: weekday), creating: true)) == .weekly(weekday: weekday))
+        }
         #expect(xsrs.scheduleRepeat(conditionID: "w35") == nil)
         #expect(xsrs.scheduleRepeat(conditionID: "x") == nil)
     }
@@ -917,6 +928,13 @@ struct ScheduleRepeatTests {
             for: ScheduleUpdate(id: "5", priorityFlag: 0, repeatMode: .mondayToFriday, desiredQualityMode: QualityMode.threeTimes,
                                 recordDestinationID: "USBHDD"))
         #expect(both.contains("<scheduledConditionID>w15</scheduledConditionID>"))
+        let sunday = try #require(NasneDateTime.parse("2026-11-29T21:00:00+09:00"))   // 日曜
+        schedule.start = sunday
+        schedule.repeatMode = .weekly(weekday: ScheduleRepeat.weekday(of: sunday))
+        #expect(NasneProfiles.standard.xsrs.document(for: schedule).contains("<scheduledConditionID>w7</scheduledConditionID>"))
+        let toSunday = NasneProfiles.standard.xsrs.document(
+            for: ScheduleUpdate(id: "5", priorityFlag: 0, repeatMode: .weekly(weekday: ScheduleRepeat.sunday)))
+        #expect(toSunday.contains("<scheduledConditionID>w7</scheduledConditionID>"))
         #expect(both.contains("<desiredQualityMode>230</desiredQualityMode>"))
         #expect(both.contains("<recordDestinationID>USBHDD</recordDestinationID>"))
         let quality = NasneProfiles.standard.xsrs.document(for: ScheduleUpdate(id: "5", priorityFlag: 0, desiredQualityMode: QualityMode.dr))

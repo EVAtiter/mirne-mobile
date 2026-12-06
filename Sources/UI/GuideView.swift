@@ -437,11 +437,19 @@ struct GuideView: View {
         scrollVertically(to: scroll.y + CGFloat(offset) * GuideLayout.dayHeight, in: table)
     }
 
-    /// 選んだ日へ。見ている時刻と横の位置は変えない
+    /// 日付のメニューで選んだ日へ。その日の今の時刻を、番組の欄の見えている高さの真ん中に出す。横の位置は変えない（2026-12-07。
+    /// それまでは見ていた時間帯を保っていた。前後の日のボタンは今も見ていた時間帯を保つ）
     private func showDay(_ index: Int) {
         guard let table, table.days.indices.contains(index) else { return }
-        let timeOfDay = scroll.y - CGFloat(scroll.visibleDay) * GuideLayout.dayHeight
-        scrollVertically(to: CGFloat(index) * GuideLayout.dayHeight + timeOfDay, in: table)
+        let now = Date()
+        // 選んだ日の、今と同じ時刻（日の始まり〔朝 4 時〕からの長さを揃える）
+        let target = table.days[index].start.addingTimeInterval(now.timeIntervalSince(ProgramGuide.day(containing: now).start))
+        let row = CGFloat(target.timeIntervalSince(table.span.start) / 3600) * GuideLayout.hourHeight
+        // 番組の欄の見えている高さ（局名の行は上に留まるので除く）
+        let rowsHeight = max(scroll.viewportHeight - headerHeight, 0)
+        // 上端は選んだ日の始まりより前にしない（朝の早い時刻だと上端が前の日に入り、日付のメニューが前の日を指すため。そのときは真ん中より上に出る）
+        let dayTop = CGFloat(table.days[index].start.timeIntervalSince(table.span.start) / 3600) * GuideLayout.hourHeight
+        scrollVertically(to: max(row - rowsHeight / 2, dayTop), in: table)
     }
 
     private func scrollVertically(to y: CGFloat, in table: GuideTable) {
@@ -912,6 +920,8 @@ private final class GuideScrollState {
     var y: CGFloat = 0
     /// 横に送った量（日付を替えるときに横の位置を保つためだけに使う。描き直しには使わない）
     @ObservationIgnored var x: CGFloat = 0
+    /// 見えている高さ（日付のメニューで選んだ日の今の時刻を真ん中に出すためだけに使う。描き直しには使わない）
+    @ObservationIgnored var viewportHeight: CGFloat = 0
     /// 画面の上端にある日（何日目か）。日が替わったときだけ変わる
     var visibleDay = 0
     /// 作る行（見えている行と前後の余分）。行の区切りを越えたときだけ変わる
@@ -923,6 +933,7 @@ private final class GuideScrollState {
     func update(_ geometry: GuideScrollGeometry, dayCount: Int, hourCount: Int) {
         y = geometry.offset.y
         x = geometry.offset.x
+        viewportHeight = geometry.viewportSize.height
         let day = min(max(Int(geometry.offset.y / GuideLayout.dayHeight), 0), max(dayCount - 1, 0))
         if day != visibleDay { visibleDay = day }
         // 行は局名の行の下から始まるので、見えている範囲は送った量から見えている高さまで（局名の行のぶんは余分の行で足りる）
