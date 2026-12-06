@@ -130,4 +130,15 @@ struct AreaAndMessagesTests {
         #expect(status.emmMessages == ["お知らせ 2"])
         #expect(LiveStatus(json: try JSONObject(data: Data(#"{"CAMsg":{"generation":1}}"#.utf8), source: "t")).caMessages.isEmpty)
     }
+
+    @Test("B-CAS カードの差し込みの状態：0 はカードなし・1 は入っている。ほかの値と項目が無いときは分からない")
+    func bcasCardInserted() throws {
+        func status(_ text: String) throws -> LiveStatus {
+            LiveStatus(json: try JSONObject(data: Data(text.utf8), source: "test"))
+        }
+        #expect(try status(#"{"errorcode":0,"BCASCardInsertStatus":{"status":0}}"#).isBCASCardInserted == false)
+        #expect(try status(#"{"errorcode":0,"BCASCardInsertStatus":{"status":1}}"#).isBCASCardInserted == true)
+        #expect(try status(#"{"errorcode":0,"BCASCardInsertStatus":{"status":2}}"#).isBCASCardInserted == nil)
+        #expect(try status(#"{"errorcode":0,"tvTimerList":{"generation":2}}"#).isBCASCardInserted == nil)
+    }
 }

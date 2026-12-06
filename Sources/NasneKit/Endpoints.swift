@@ -148,6 +148,10 @@ public struct WebAPIParameterNames: Sendable {
     public let titleID: String
     /// 再開位置（`recordedContentResumePositionSet`。ミリ秒）
     public let resumePosition: String
+    /// 予約の ID（`reservedInfoDelete`。予約の一覧の item id のまま）
+    public let scheduleID: String
+    /// 録画中でも消すかの印（`reservedInfoDelete`）
+    public let forceFlag: String
 }
 
 /// WebAPI のエンドポイントの表
@@ -190,6 +194,15 @@ public struct WebAPIEndpointTable: Sendable {
     /// この口はトークンを検めない（torne mobile HB 1.5.0 が SIE 製で測った）ので付けない
     public let recordedContentResumePositionSet: WebAPIEndpoint
 
+    // ── schedule：録画中の番組を止める（POST・ポート 64220・トークン付き） ──
+    /// 予約を消す。録画中の予約に送ると録画が止まり、止めるまでに録れた分は録画として残る。公式の torne® mobile の
+    /// 「録画を停止する」が送る頼み（2026-12-06・Buffalo 製で、公式のアプリの通信を見た。form で予約の ID と `forceFlag`、
+    /// 見出しにトークン。応答は errorcode 0）。このアプリは録画中の予約を止めるときだけ使う（始まる前の予約の削除は SOAP の
+    /// `X_DeleteRecordSchedule` のまま）
+    public let reservedInfoDelete: WebAPIEndpoint
+    /// `reservedInfoDelete` の `forceFlag` に送る値。公式のアプリは録画中の番組を止めるときに 0 を送っていた（ほかの値の意味は分からない）
+    public let recordingStopForceFlag: String
+
     // ── config：検証（POST・トークン必須） ──
     /// 本文なしで送る。トークンが正しいこと自体が検証になる（PIN そのものは送らない）
     public let pinVerify: WebAPIEndpoint
@@ -202,7 +215,8 @@ public struct WebAPIEndpointTable: Sendable {
 
     /// 最初に確かめた表
     static let base: WebAPIEndpointTable = {
-        let parameters = WebAPIParameterNames(broadcastingType: "broadcastingType", hddID: "id", titleID: "id", resumePosition: "position")
+        let parameters = WebAPIParameterNames(broadcastingType: "broadcastingType", hddID: "id", titleID: "id", resumePosition: "position",
+                                              scheduleID: "id", forceFlag: "forceFlag")
         let byType = [parameters.broadcastingType]
         return WebAPIEndpointTable(
             parameters: parameters,
@@ -230,6 +244,10 @@ public struct WebAPIEndpointTable: Sendable {
             recordedContentResumePositionSet: WebAPIEndpoint("/recorded/recordedContentResumePositionSet", method: "POST",
                                                              requiredParameters: [parameters.titleID, parameters.resumePosition],
                                                              port: .recordingWrite),
+            reservedInfoDelete: WebAPIEndpoint("/schedule/reservedInfoDelete", method: "POST",
+                                               requiredParameters: [parameters.scheduleID, parameters.forceFlag],
+                                               requiresToken: true, port: .recordingWrite),
+            recordingStopForceFlag: "0",
             pinVerify: WebAPIEndpoint("/config/PINVerify", method: "POST", requiresToken: true),
             nasneHome: WebAPIEndpoint("/nasne_home/index.html", responseKind: .page))
     }()

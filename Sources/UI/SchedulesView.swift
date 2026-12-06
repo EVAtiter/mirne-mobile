@@ -16,6 +16,8 @@ struct SchedulesView: View {
     @State private var sheet: ScheduleSheet?
     /// 消すかを確かめている予約
     @State private var pendingDeletion: RecordSchedule?
+    /// 録画を止める前の確かめを出している予約（録画中の予約）
+    @State private var pendingStop: RecordSchedule?
     let scheduleService: any ScheduleService
     /// 予約の録画先を決めるのに HDD の一覧を読む
     let deviceInfo: any DeviceInfoService
@@ -68,7 +70,8 @@ struct SchedulesView: View {
                     }
                 }
             }
-            if center.consume(.deleteSchedule), let schedule = model.selectedSchedule { pendingDeletion = schedule }
+            if center.consume(.deleteSchedule), let schedule = model.selectedSchedule,
+               ScheduleTiming(schedule, now: Date()) != .recording { pendingDeletion = schedule }
         }
         // 予約のシートを閉じたら（スワイプで閉じたときも）選択を外す（次に同じ予約を押してもシートが出るように）
         .sheet(item: $sheet, onDismiss: { model.selectedID = nil }) { sheet in
@@ -80,15 +83,16 @@ struct SchedulesView: View {
                     Task { await model.reload() }
                 }
             case .edit(let edit):
-                deletionAlert(
+                stopAlert(deletionAlert(
                     ScheduleEditView(model: edit, channelName: model.channelName(edit.original.channel),
                                      timing: ScheduleTiming(edit.original, now: Date()),
-                                     delete: { pendingDeletion = edit.original }) {
+                                     delete: { pendingDeletion = edit.original },
+                                     stopRecording: environment.recordingStopper == nil ? nil : { pendingStop = edit.original }) {
                         self.sheet = nil
                         model.selectedID = nil
                         Task { await model.reload() }
                     },
-                    isPresented: pendingDeletion != nil)
+                    isPresented: pendingDeletion != nil), isPresented: pendingStop != nil)
             }
         }
     }
@@ -113,6 +117,29 @@ struct SchedulesView: View {
         } message: {
             if let schedule = pendingDeletion {
                 Text("\(ScheduleText.timeRange(schedule))　\(ScheduleText.title(schedule))\nnasne から予約が消えます。取り消せません。")
+            }
+        }
+    }
+
+    /// 録画を止める前の確かめ（文は公式の確認画面に合わせた。2026-12-06）。閉じたときの Binding の set では何もしない
+    private func stopAlert<Content: View>(_ content: Content, isPresented: Bool) -> some View {
+        content.alert(RecordingStop.confirmTitle, isPresented: Binding(get: { isPresented }, set: { _ in })) {
+            Button(RecordingStop.confirmButton, role: .destructive) {
+                guard let schedule = pendingStop, let stopper = environment.recordingStopper else { pendingStop = nil; return }
+                pendingStop = nil
+                sheet = nil
+                model.selectedID = nil
+                Task {
+                    if let error = await stopper.stop(schedule) {
+                        environment.notices.post(.error(id: "schedules.stop", error, prefix: "録画の停止"))
+                    }
+                    await model.reload()
+                }
+            }
+            Button("キャンセル", role: .cancel) { pendingStop = nil }
+        } message: {
+            if let schedule = pendingStop {
+                Text("\(ScheduleText.timeRange(schedule))　\(ScheduleText.title(schedule))\n\(RecordingStop.confirmMessage)")
             }
         }
     }
@@ -442,6 +469,8 @@ struct ScheduleEditView: View {
     let timing: ScheduleTiming
     /// 削除（押すと確かめのアラートを出す。シートの側で出す）
     let delete: () -> Void
+    /// 録画を止める（録画中の予約だけ。押すと確かめのアラートを出す。止める頼みが無ければ nil）
+    let stopRecording: (() -> Void)?
     let finish: () -> Void
     /// nasne に届くか（つながっていない間は変更も削除もさせない）
     @Environment(\.nasneLink) private var link
@@ -457,7 +486,8 @@ struct ScheduleEditView: View {
             confirm: editable && !isFinished
                 ? ScheduleSheetConfirm(title: "変更する", disabled: !model.hasChange || model.phase == .sending, action: submit) : nil,
             cancelTitle: editable && !isFinished ? "キャンセル" : "閉じる", cancel: finish,
-            delete: isFinished ? nil : delete, deleteDisabled: model.phase == .sending || link != .online,
+            // 録画中の予約は削除を出さず、録画を止めるボタンを出す（録画中の予約に削除〔SOAP〕を送ったときの振る舞いは測っていない）
+            delete: isFinished || timing == .recording ? nil : delete, deleteDisabled: model.phase == .sending || link != .online,
             status: model.phase == .sending ? "変更しています…" : nil,
             isBusy: model.phase == .sending
         ) {
@@ -472,6 +502,13 @@ struct ScheduleEditView: View {
                 case .recording: LabeledContent("状態", value: "録画中")
                 case .ended: LabeledContent("状態", value: "終了")
                 case .upcoming: EmptyView()
+                }
+                // 録画中の予約は、削除の代わりに録画を止める（止めるまでに録れた分は録画として残る）
+                if timing == .recording, !isFinished, let stopRecording {
+                    Button(role: .destructive, action: stopRecording) {
+                        Label(RecordingStop.actionTitle, systemImage: RecordingStop.symbol)
+                    }
+                    .disabled(link != .online)
                 }
                 if editable {
                     Picker("画質", selection: $model.qualityMode) {

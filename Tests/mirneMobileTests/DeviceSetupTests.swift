@@ -249,6 +249,19 @@ struct NasneDisplayNameTests {
         #expect(names["uuid:1"] == "録画用（SIE）" && names["uuid:2"] == "録画用（Buffalo）" && names["uuid:3"] == "nasne")
         #expect(NasneDisplayName.boxName(of: first) == "nasne")
     }
+
+    @Test("記述を読んでいない台（走査で記述が取れなかった台）は作り手を出さない。仮の型番「nasne」を SIE と言わない")
+    func undescribedDeviceHasNoMaker() {
+        let direct = NasneDevice.direct(host: NasneFixture.host)
+        #expect(!direct.isDescribed && direct.modelName == NasneDevice.nasneModelName)
+        #expect(NasneDisplayName.maker(of: direct) == nil)
+        let undescribed = StoredNasne(registration: sampleRegistration(direct), device: direct)
+        let described = entry("uuid:1", name: "nasne", model: NasneDevice.nasneModelName)
+        #expect(described.device.isDescribed && NasneDisplayName.maker(of: described.device) == "SIE")
+        let names = NasneDisplayName.names(for: [described, undescribed])
+        #expect(names["uuid:1"] == "nasne（SIE）")
+        #expect(names[undescribed.key] == "nasne")
+    }
 }
 
 /// 試験用の発見（呼ばれた回数を数え、決めた機器を返す）

@@ -49,6 +49,10 @@ enum GuideLayout {
     static let sheetSize = CGSize(width: 1100, height: 640)
     /// 開いたとき・「現在」を押したとき、今の時刻の何時間前から見せるか
     static let hoursBeforeNow = 1
+    /// 今の時刻へ送った後、送った位置を守る時間。番組表を開き直すと（Mac）、送った 0.1 秒ほど後に位置がいちばん上へ戻されることがあり、
+    /// この間に位置がずれたら送り直す（2026-12-07 に、戻されて 4 時の番組表が出るのを見つけた。戻すのは SwiftUI の中で、こちらからは止められない）。
+    /// 戻されるのは送ってから 0.1〜0.4 秒の間だったので、余裕を見た値。体感に関わるので、変えるときは実機で確かめる
+    static let scrollSettleDuration: TimeInterval = 1.0
     /// 局名の行・時刻の列・左上の角の背景。番組の欄（白・ジャンルの色）と分けて、表の枠として見せる。
     /// 3 つとも同じ不透明の色にする（局名の行は半透明の `.bar`、時刻の列は白で揃っていなかった。時刻の列は番組の欄の上に重なるので、透けない色が要る）
     static var frameBackground: Color { Color.windowBackground }
@@ -218,6 +222,8 @@ struct GuideView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// 予約済みの印。予約の一覧を読み直している間・読めなかったときは前の印のまま（読み直すたびに消えて点滅しないように）
     @State private var scheduleMarks = ScheduleMarks.none
+    /// 録画を止める前の確かめを出している番組（放送中で録画中の番組）
+    @State private var pendingStop: GuideProgramSelection?
 
     /// 並べている番組表（最初の読み込みが済むまで nil）
     @State private var table: GuideTable?
@@ -229,6 +235,8 @@ struct GuideView: View {
     /// 「現在」へ送るのを、読み込みが済むまで待っている
     @State private var pendingScrollToNow = false
     @State private var position = ScrollPosition(point: .zero)
+    /// 今の時刻へ送った位置と、それを守る期限（`GuideLayout.scrollSettleDuration`。人が送り始めたら・日を替えたら外す）
+    @State private var settlingScroll: (point: CGPoint, until: Date)?
     /// 局名の行の高さ（左上の角を同じ高さで塗り、時刻の列をその下から出す）
     @State private var headerHeight: CGFloat = 0
     /// 狭い幅の形（局名の欄の取得の時刻を省く）
@@ -327,9 +335,18 @@ struct GuideView: View {
                              reserve: scheduling == nil ? nil : { reserve(selection) },
                              watch: live.map { live in { self.sheet = nil; live.watch(selection.station) } },
                              watchAvailability: live?.model.availability(of: selection.station) ?? .unknown,
+                             stopRecording: canStop(selection) ? { pendingStop = selection } : nil,
                              close: { self.sheet = nil })
                     // シートの外（番組表）をクリックしても閉じる（Mac。2026-11-24）
                     .closesOnOutsideClick { self.sheet = nil }
+                    .alert(RecordingStop.confirmTitle, isPresented: Binding(get: { pendingStop != nil }, set: { _ in })) {
+                        Button(RecordingStop.confirmButton, role: .destructive) { stopRecording() }
+                        Button("キャンセル", role: .cancel) { pendingStop = nil }
+                    } message: {
+                        if let stop = pendingStop {
+                            Text("\(ProgramDisplay.timeRange(stop.event))　\(stop.event.title)\n\(RecordingStop.confirmMessage)")
+                        }
+                    }
             case .creation(let creation):
                 ScheduleCreationView(model: creation, channelName: { _ in creation.program?.channel.serviceName ?? "" }) { createdID in
                     let title = creation.program?.title
@@ -355,6 +372,25 @@ struct GuideView: View {
     private func showProgram(station index: Int, placement: GuidePlacement) {
         guard let table, table.stations.indices.contains(index) else { return }
         sheet = .program(GuideProgramSelection(station: table.stations[index].entry, event: placement.event))
+    }
+
+    /// 番組の録画を止められるか（放送中の番組で、同じ局で録画中の予約が読んである一覧にちょうど 1 つあり、止める頼みがあるとき）
+    private func canStop(_ selection: GuideProgramSelection) -> Bool {
+        guard environment.recordingStopper != nil, let list = scheduling?.schedules.schedules.value else { return false }
+        return RecordingStop.schedule(recording: selection.event, on: selection.station, in: list, now: Date()) != nil
+    }
+
+    /// 確かめの「停止」：シートを閉じて録画を止め、予約の一覧を読み直す（止める予約は一覧を読み直してから決める）
+    private func stopRecording() {
+        guard let selection = pendingStop, let stopper = environment.recordingStopper else { pendingStop = nil; return }
+        pendingStop = nil
+        sheet = nil
+        Task {
+            if let error = await stopper.stop(recordingOf: selection.event, on: selection.station) {
+                environment.notices.post(.error(id: "guide.stop", error, prefix: "録画の停止"))
+            }
+            scheduling?.created()
+        }
     }
 
     /// シートの「録画予約」：同じシートを番組の予約の作成に替える
@@ -409,6 +445,7 @@ struct GuideView: View {
     }
 
     private func scrollVertically(to y: CGFloat, in table: GuideTable) {
+        settlingScroll = nil
         let limit = CGFloat(table.days.count - 1) * GuideLayout.dayHeight + (GuideLayout.dayHeight - GuideLayout.hourHeight)
         position.scrollTo(point: CGPoint(x: scroll.x, y: min(max(y, 0), max(limit, 0))))
     }
@@ -418,7 +455,18 @@ struct GuideView: View {
         guard let table else { return }
         let now = Date()
         let hour = table.span.contains(now) ? Int(now.timeIntervalSince(table.span.start) / 3600) - GuideLayout.hoursBeforeNow : 0
-        position.scrollTo(point: CGPoint(x: 0, y: CGFloat(max(hour, 0)) * GuideLayout.hourHeight))
+        let point = CGPoint(x: 0, y: CGFloat(max(hour, 0)) * GuideLayout.hourHeight)
+        position.scrollTo(point: point)
+        settlingScroll = (point, now.addingTimeInterval(GuideLayout.scrollSettleDuration))
+    }
+
+    /// 今の時刻へ送った直後に位置が戻されていたら、送り直す（期限を過ぎたら守るのをやめる）
+    private func keepSettlingScroll(_ offset: CGPoint) {
+        guard let settling = settlingScroll else { return }
+        guard Date() < settling.until else { settlingScroll = nil; return }
+        if abs(offset.x - settling.point.x) > 1 || abs(offset.y - settling.point.y) > 1 {
+            position.scrollTo(point: settling.point)
+        }
     }
 
     // MARK: - グリッド
@@ -465,6 +513,11 @@ struct GuideView: View {
                                 viewportSize: $0.containerSize)
         } action: { old, geometry in
             scroll.update(geometry, dayCount: table.days.count, hourCount: table.hours.count)
+            keepSettlingScroll(geometry.offset)
+        }
+        // 人が送り始めたら、今の時刻の位置を守るのをやめる（送り直して人の操作と取り合わない）
+        .onScrollPhaseChange { _, phase in
+            if phase == .tracking || phase == .interacting || phase == .decelerating { settlingScroll = nil }
         }
         .overlay(alignment: .topLeading) {
             FloatingRuler(scroll: scroll, top: headerHeight) { rulerContent(table, now: now) }
@@ -1231,12 +1284,14 @@ private struct ProgramSheet: View {
     let selection: GuideProgramSelection
     /// nasne に届くか（つながっていない間は nasne と通信する操作を押せなくする。2026-11-24）
     @Environment(\.nasneLink) private var link
-    /// 「録画予約」（予約できない画面では nil）
+    /// 「録画予約」（放送中の番組では「録画する」。予約できない画面では nil）
     let reserve: (() -> Void)?
     /// 「視聴」（ライブで見る口が無ければ nil。放送中の番組だけに出す）
     let watch: (() -> Void)?
     /// その局をライブで見られるか
     let watchAvailability: LiveAvailability
+    /// 「録画を停止する…」（放送中で録画中の番組だけ。押すと確かめを出す。止められなければ nil）
+    let stopRecording: (() -> Void)?
     let close: () -> Void
 
     private var event: BroadcastEvent { selection.event }
@@ -1288,7 +1343,7 @@ private struct ProgramSheet: View {
 
     /// 下の帯にボタンがあるか（iPad は「閉じる」を左上へ出すので、「ライブで見る」「録画予約…」が無ければ帯を出さない）
     private var hasBottomButtons: Bool {
-        !SheetCloseLayout.closesAtTop || (watch != nil && onAir) || (reserve != nil && reservable)
+        !SheetCloseLayout.closesAtTop || (watch != nil && onAir) || (reserve != nil && reservable) || stopRecording != nil
     }
 
     private var bottomButtons: some View {
@@ -1303,8 +1358,13 @@ private struct ProgramSheet: View {
                     .disabled(watchAvailability.isUnavailable || link != .online)
                     .help(GuideLive.help(watchAvailability))
             }
-            if let reserve, reservable {
-                Button(action: reserve) { Label("録画予約…", systemImage: "record.circle") }
+            // 録画中の番組は、録画予約の代わりに録画を止める（公式の torne® mobile と同じく、録画中の番組にだけ出す）
+            if let stopRecording {
+                Button(role: .destructive, action: stopRecording) { Label(RecordingStop.actionTitle, systemImage: RecordingStop.symbol) }
+                    .disabled(link != .online)
+            } else if let reserve, reservable {
+                // 放送の始まった番組は「録画する…」、始まる前は「録画予約…」（公式の torne® mobile も始まった番組では「録画する」。押すと同じ予約の作成を出す）
+                Button(action: reserve) { Label(onAir ? "録画する…" : "録画予約…", systemImage: "record.circle") }
                     .keyboardShortcut(.defaultAction)
                     .disabled(link != .online)
             }

@@ -101,6 +101,28 @@ public enum ErrorText {
         title: "予約先の nasne では受信していない局です",
         message: "予約先の nasne の局の一覧に、この局がありません。予約先を替えてください。")
 
+    /// 資格情報のファイルを選ぶ画面が失敗した
+    public static let credentialFileNotSelected = ErrorPresentation(
+        title: "ファイルを選べませんでした",
+        message: "もう一度、取り込むファイルを選んでください。")
+
+    /// ライブが映らず、nasne に B-CAS カードが入っていなかった（2026-12-06。カードが無いと地上の局も映らず、
+    /// nasne は配信の頼みに応えなかった）。映らなかった後に集約ステータスでカードが無いと分かったときに、
+    /// 「映りませんでした」（`error.liveNoPicture`）の代わりに出す
+    public static let liveNoBCASCard = ErrorPresentation(
+        title: "nasne に B-CAS カードが入っていません",
+        message: "B-CAS カードが無いと、ライブは映りません。nasne に B-CAS カードを差し込んでから、もう一度試してください。")
+
+    /// 録画の画面から録画を止めるときに、その録画に当たる録画中の予約が 1 つに決まらなかった
+    public static let recordingStopScheduleNotFound = ErrorPresentation(
+        title: "録画中の予約が見つかりませんでした",
+        message: "予約の画面で、録画中の予約から停止してください。")
+
+    /// 選んだ資格情報のファイルを読めなかった（中身の検証より前）
+    public static let credentialFileUnreadable = ErrorPresentation(
+        title: "ファイルを読めませんでした",
+        message: "選んだファイルを開けませんでした。ファイルの場所を確かめて、もう一度選んでください。")
+
     /// 誤りを画面に出す形に直す
     public static func present(_ error: any Error) -> ErrorPresentation {
         switch error {

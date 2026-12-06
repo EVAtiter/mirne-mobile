@@ -69,4 +69,42 @@ struct CredentialsModelTests {
         #expect(model.error != nil)
         #expect(model.summary == before)
     }
+
+    @Test("選ぶ画面の失敗・読めなかったファイルは誤りを出し、今の資格情報はそのまま。次の取り込みで誤りは消える")
+    func fileFailures() async {
+        let model = model()
+        await model.importFiles([certificate, privateKey])
+        let before = model.summary
+        model.reportFileFailure(.reading)
+        #expect(model.error == ErrorText.credentialFileUnreadable)
+        #expect(model.summary == before)
+        model.reportFileFailure(.selection)
+        #expect(model.error == ErrorText.credentialFileNotSelected)
+        await model.importFiles([certificate, privateKey])
+        #expect(model.error == nil)
+    }
+}
+
+@Suite("資格情報のファイルを読む")
+struct CredentialFileReaderTests {
+    @Test("提供元と調整して読む。読めないファイルは段と誤りの分類・コードを返し、パスを入れない")
+    func readsAndReportsWithoutPath() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("credential-reader-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let readable = folder.appendingPathComponent("sample.env")
+        let contents = Data("NAME=value\n".utf8)   // 資格情報ではない合成の中身
+        try contents.write(to: readable)
+        let missing = folder.appendingPathComponent("missing.env")
+
+        let outcomes = await CredentialFileReader.read([readable, missing])
+        #expect(outcomes.count == 2)
+        #expect(outcomes[0].data == contents)
+        guard case .failed(let stage, let reason) = outcomes[1] else {
+            Issue.record("無いファイルが読めたことになった")
+            return
+        }
+        #expect([.coordination, .reading].contains(stage))
+        #expect(!reason.contains(folder.path) && !reason.contains("missing"))
+    }
 }

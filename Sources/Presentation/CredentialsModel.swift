@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+/// 資格情報のファイルを選んで読む段での失敗（取り込みの検証より前）
+public enum CredentialFileFailure: Sendable, Equatable {
+    /// ファイルを選ぶ画面が失敗した
+    case selection
+    /// 選んだファイルを読めなかった
+    case reading
+
+    var presentation: ErrorPresentation {
+        switch self {
+        case .selection: ErrorText.credentialFileNotSelected
+        case .reading: ErrorText.credentialFileUnreadable
+        }
+    }
+}
+
 /// 資格情報（DTCP-IP のペア）の取り込み・確かめ・削除。
 ///
 /// - 取り込みは DTCPKit の関門（証明書の形・DTLA の署名・秘密鍵の範囲・公開鍵の一致）を通ったものだけを保存する
@@ -74,6 +89,11 @@ public final class CredentialsModel {
                                                             privateKeyLength: DTCPCredentials.privateKeyLength)
             try store.save(certificate: pair.certificate, privateKey: pair.privateKey)
         }
+    }
+
+    /// 選んだファイルの段で失敗したことを出す（保存先には触らないので、今の資格情報はそのまま）
+    public func reportFileFailure(_ failure: CredentialFileFailure) {
+        error = failure.presentation
     }
 
     /// 消す

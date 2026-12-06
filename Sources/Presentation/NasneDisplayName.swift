@@ -31,9 +31,11 @@ public enum NasneDisplayName {
         return result
     }
 
-    /// 作り手の短い名前（型番の名前から。知らない型番は nil）
+    /// 作り手の短い名前（型番の名前から。知らない型番と、記述を読んでいない台は nil）。
+    /// 記述を読んでいない台（走査で記述が取れなかった台）の型番は仮の「nasne」なので、SIE とは言えない（2026-12-04）
     public static func maker(of device: NasneDevice) -> String? {
-        switch device.modelName {
+        guard device.isDescribed else { return nil }
+        return switch device.modelName {
         case NasneDevice.nasneModelName: "SIE"
         case NasneDevice.buffaloNasneModelName: "Buffalo"
         default: nil

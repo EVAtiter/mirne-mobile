@@ -45,6 +45,8 @@ final class AppEnvironment {
     private(set) var nowPlaying: NowPlaying?
     /// nasne が録画している局（ライブを始めたとき・配信が 511 で断られたときに読む。録画中でなければ nil）
     private(set) var recordingStation: LiveStation?
+    /// nasne に B-CAS カードが入っていないと分かった（ライブが映らなかったときに読む。分からなければ偽）
+    private(set) var bcasCardMissing = false
     /// ライブを始められなかった理由（局が無い・見られない局を選んだ。視聴ウィンドウに出す）
     private(set) var liveStartError: ErrorPresentation?
     /// ライブを始める前に、局の一覧を読んでいる
@@ -539,6 +541,21 @@ final class AppEnvironment {
         guard let live else { return }
         let titles = (try? await services?.titles.titles(withMetadata: false)) ?? []
         recordingStation = LiveLineup.recordingStation(titles, in: live.stations(showsSubchannels: true))
+    }
+
+    /// B-CAS カードが入っているかを読み直す（ライブが時間内に映らなかったとき）。読めない・分からないときは偽のまま
+    func refreshBCASCardStatus() async {
+        let status = try? await services?.deviceInfo.liveStatus()
+        let inserted = status?.isBCASCardInserted
+        bcasCardMissing = inserted == false
+        Logger(subsystem: AppLog.subsystem, category: "live")
+            .info("ライブが映らなかったので B-CAS カードを確かめた: \(inserted.map { $0 ? "入っている" : "入っていない" } ?? "分からない", privacy: .public)")
+    }
+
+    /// 録画中の番組を止める（登録した nasne に止める頼みがあるときだけ。無ければ止める操作を出さない）
+    var recordingStopper: RecordingStopper? {
+        guard let services, let service = services.recordingStop else { return nil }
+        return RecordingStopper(schedules: services.schedules, service: service)
     }
 
     /// 録画中の局へ切り替える（ライブの配信が録画のために断られたときのボタン）

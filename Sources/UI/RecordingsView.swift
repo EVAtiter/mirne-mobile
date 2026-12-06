@@ -15,6 +15,8 @@ struct RecordingsView: View {
     @State private var lastGroupToggle: (id: String, at: Date)?
     /// 消す前の確かめを出している録画
     @State private var pendingDeletion: RecordedTitle?
+    /// 録画を止める前の確かめを出している録画（録画中の録画）
+    @State private var pendingStop: RecordedTitle?
     /// 見えている行の枠（カードを選んだ行の高さに置くため）
     @State private var rowFrames = ListRowFrames<RecordedTitle.ID>()
     /// 狭い幅の形（カードはシート）
@@ -24,7 +26,8 @@ struct RecordingsView: View {
 
     var body: some View {
         // 消す前の確かめ。カードのシートを出しているときは、シートの側で出す（下の画面からはシートの上に出せない）
-        deletionAlert(screen, isPresented: pendingDeletion != nil && !showsCardSheet)
+        stopAlert(deletionAlert(screen, isPresented: pendingDeletion != nil && !showsCardSheet),
+                  isPresented: pendingStop != nil && !showsCardSheet)
     }
 
     private var screen: some View {
@@ -43,7 +46,7 @@ struct RecordingsView: View {
         .navigationTitle("録画")
         // 狭い幅では、選んだ録画のカードを下からのシートで出す
         .selectionCardSheet(isPresented: showsCardSheet, close: { model.selectedID = nil }, onDismiss: runAfterCardSheet) {
-            deletionAlert(card, isPresented: pendingDeletion != nil)
+            stopAlert(deletionAlert(card, isPresented: pendingDeletion != nil), isPresented: pendingStop != nil)
         }
         // 検索・視聴の状態・まとめる・並べ替えは上の帯（ツールバーから一覧の上へ、のちに画面の上の帯へ移した）
         .task { if model.titles == .idle { await model.reload() } }
@@ -87,6 +90,33 @@ struct RecordingsView: View {
                      + title.title + "\nnasne から録画が消えます。取り消せません。")
             }
         }
+    }
+
+    /// 録画を止める前の確かめ（予約の画面と同じ文）。閉じたときの Binding の set では何もしない
+    private func stopAlert<Content: View>(_ content: Content, isPresented: Bool) -> some View {
+        content.alert(RecordingStop.confirmTitle, isPresented: Binding(get: { isPresented }, set: { _ in })) {
+            Button(RecordingStop.confirmButton, role: .destructive) {
+                guard let title = pendingStop, let stopper = environment.recordingStopper else { pendingStop = nil; return }
+                pendingStop = nil
+                Task {
+                    if let error = await stopper.stop(recordingOf: title) {
+                        environment.notices.post(.error(id: "recordings.stop", error, prefix: "録画の停止"))
+                    }
+                    await model.reload()
+                }
+            }
+            Button("キャンセル", role: .cancel) { pendingStop = nil }
+        } message: {
+            if let title = pendingStop {
+                Text((title.displayStart.map { $0.formatted(date: .abbreviated, time: .shortened) + "　" } ?? "")
+                     + title.title + "\n" + RecordingStop.confirmMessage)
+            }
+        }
+    }
+
+    /// 録画を止められるか（録画中の録画で、止める頼みがあるとき）
+    private func canStop(_ title: RecordedTitle) -> Bool {
+        title.isRecording && environment.recordingStopper != nil
     }
 
     @ViewBuilder
@@ -135,6 +165,10 @@ struct RecordingsView: View {
                         .disabled(protectionBlocker != nil)
                     if let protectionBlocker { Text(protectionBlocker.text) }
                     Divider()
+                    // 録画中の録画は、削除の代わりに録画を止める
+                    if canStop(title) {
+                        Button(RecordingStop.actionTitle, role: .destructive) { pendingStop = title }
+                    }
                     let blocker = model.deletionBlocker(title)
                     Button("削除…", role: .destructive) { pendingDeletion = title }
                         .disabled(blocker != nil)
@@ -279,6 +313,7 @@ struct RecordingsView: View {
                       toggleProtection: { toggleProtection(title) },
                       deletionBlocker: model.deletionBlocker(title),
                       delete: { pendingDeletion = title },
+                      stopRecording: canStop(title) ? { pendingStop = title } : nil,
                       close: { model.selectedID = nil })
         }
     }
@@ -746,6 +781,8 @@ struct TitleCard: View {
     /// 消せない理由（消せるなら nil）
     let deletionBlocker: RecordingDeletion.Blocker?
     let delete: () -> Void
+    /// 録画を止める（録画中の録画だけ。あれば削除のボタンの代わりに出す）
+    let stopRecording: (() -> Void)?
     let close: () -> Void
     /// 「情報」「詳細」の区画を開いているか（保存して、録画を選び直しても起動し直しても引き継ぐ）
     @AppStorage(RecordingsSettingsKey.detailInfoExpanded) private var infoExpanded = true
@@ -802,7 +839,7 @@ struct TitleCard: View {
                     fromStartButton.padding(.leading, CardActionLayout.fromStartGap - 8)
                     Spacer(minLength: 8)
                     protectButton
-                    deleteButton
+                    deleteOrStopButton
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
@@ -812,7 +849,7 @@ struct TitleCard: View {
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
                         protectButton
-                        deleteButton
+                        deleteOrStopButton
                     }
                 }
             }
@@ -879,6 +916,21 @@ struct TitleCard: View {
         .buttonStyle(.bordered)
         .disabled(protectionBlocker != nil)
         .help(protectionBlocker?.text ?? (title.isProtected ? "保護を解除する（削除できるようになる）" : "保護する（削除できなくなる）"))
+    }
+
+    /// 録画中の録画は録画を止めるボタン、それ以外は削除のボタン（同じ位置）
+    @ViewBuilder private var deleteOrStopButton: some View {
+        if let stopRecording {
+            Button(role: .destructive, action: stopRecording) {
+                Image(systemName: RecordingStop.symbol)
+            }
+            .accessibilityLabel(RecordingStop.actionTitle)
+            .buttonStyle(.bordered)
+            .lineLimit(1).fixedSize()
+            .help("この番組の録画を停止する（ここまで録画した分は残ります）")
+        } else {
+            deleteButton
+        }
     }
 
     private var deleteButton: some View {

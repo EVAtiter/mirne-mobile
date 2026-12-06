@@ -178,6 +178,7 @@ struct ViewerStage: View {
             Label("受信を待っています…", systemImage: "hourglass").viewerBadge()
         case .failed(let error, let stage):
             let refused = isLiveRefused(error)
+            let noPicture = isLiveNoPicture(error)
             VStack(alignment: .leading, spacing: 4) {
                 if refused, let station = blockingRecordingStation {
                     // nasne が別の局を録画している：録画中の局しか見られないので、そこへ切り替えるボタンを出す
@@ -193,14 +194,16 @@ struct ViewerStage: View {
                         .padding(.top, 4)
                     }
                 } else {
-                    ErrorBanner(error: error)
+                    // ライブが映らず、nasne に B-CAS カードが入っていなかったら、そう出す（地上の局でも映らないので、契約の文言は当てはまらない）
+                    ErrorBanner(error: noPicture && environment.bcasCardMissing ? ErrorText.liveNoBCASCard : error)
                     Text("（\(stage.label)の途中で止まりました）").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding()
-            // ライブの配信が 511 で断られたら、nasne が録画中かを読む
-            .task(id: refused) {
+            // ライブの配信が 511 で断られたら、nasne が録画中かを読む。時間内に映らなかったら、B-CAS カードが入っているかを読む
+            .task(id: [refused, noPicture]) {
                 if refused { await environment.refreshRecordingStation() }
+                if noPicture { await environment.refreshBCASCardStatus() }
             }
         case .ended:
             Label("最後まで再生しました", systemImage: "checkmark.circle").viewerBadge()
@@ -214,6 +217,11 @@ extension ViewerStage {
     /// ライブの配信が 511 で断られたか（ほかの機器が配信を使っている・nasne が別の局を録画している）
     fileprivate func isLiveRefused(_ error: ErrorPresentation) -> Bool {
         environment.playback.kind == .live && error.code == String(LivePlaybackErrors.inUseStatus)
+    }
+
+    /// ライブが時間内に映らなかったか（`LivePlaybackErrors.noPicture`）
+    fileprivate func isLiveNoPicture(_ error: ErrorPresentation) -> Bool {
+        environment.playback.kind == .live && error == ErrorText.present(LivePlaybackErrors.noPicture)
     }
 
     /// 断られた理由が録画のときの、録画中の局（見ようとした局と別の局を録画しているとき。そうでなければ nil）

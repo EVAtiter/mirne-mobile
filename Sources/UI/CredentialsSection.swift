@@ -76,15 +76,14 @@ struct CredentialsSection: View {
                       allowsMultipleSelection: importer == .files) { result in
             let kind = importer
             importer = nil
-            guard case .success(let urls) = result, let kind else { return }
-            let contents = urls.compactMap(Self.read)
-            // パスと中身は書かない（種類と数だけ）
-            logger.info("資格情報のファイルを選んだ: \(kind.logName, privacy: .public)・選んだ \(urls.count, privacy: .public)・読めた \(contents.count, privacy: .public)")
-            Task {
-                switch kind {
-                case .files: await model.importFiles(contents)
-                case .dotEnv: if let first = contents.first { await model.importDotEnv(first) }
-                }
+            guard let kind else { return }
+            switch result {
+            case .failure(let error):
+                // 選ぶ画面の失敗も黙らずに出す（パスは書かない。分類とコードだけ）
+                logger.error("資格情報のファイルを選べなかった: \(kind.logName, privacy: .public)・\(CredentialFileReader.summary(error), privacy: .public)")
+                model.reportFileFailure(.selection)
+            case .success(let urls):
+                Task { await importSelected(urls, kind: kind) }
             }
         }
         // 確かめはアラート（nasne の登録を外す・録画と予約の削除と同じ形。確かめの選択肢の形は iPad でボタンの吹き出しになる。2026-11-25）
@@ -116,10 +115,24 @@ struct CredentialsSection: View {
         }
     }
 
-    /// 選んだファイルを読む（パスは画面にもログにも出さない）
-    private static func read(_ url: URL) -> Data? {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        return try? Data(contentsOf: url)
+    /// 選んだファイルを読んで取り込む（パスと中身は画面にもログにも出さない）。
+    /// 1 つでも読めなければ取り込みへ渡さず、読めなかったことを出す（今の資格情報はそのまま）
+    private func importSelected(_ urls: [URL], kind: ImportKind) async {
+        let outcomes = await CredentialFileReader.read(urls)
+        let contents = outcomes.compactMap(\.data)
+        let failures = outcomes.compactMap { outcome -> String? in
+            guard case .failed(let stage, let reason) = outcome else { return nil }
+            return "\(stage.rawValue)（\(reason)）"
+        }
+        // パスと中身は書かない（種類と数、読めなかった段と誤りの分類・コードだけ）
+        logger.info("資格情報のファイルを選んだ: \(kind.logName, privacy: .public)・選んだ \(urls.count, privacy: .public)・読めた \(contents.count, privacy: .public)\(failures.isEmpty ? "" : "・読めなかった段 " + failures.joined(separator: "・"), privacy: .public)")
+        guard failures.isEmpty, !contents.isEmpty else {
+            model.reportFileFailure(.reading)
+            return
+        }
+        switch kind {
+        case .files: await model.importFiles(contents)
+        case .dotEnv: await model.importDotEnv(contents[0])
+        }
     }
 }

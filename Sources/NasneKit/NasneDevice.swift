@@ -34,6 +34,10 @@ public struct NasneDevice: Sendable, Equatable {
 
     public var isNasne: Bool { Self.nasneModelNames.contains(modelName) }
 
+    /// デバイス記述を読んで作った台か。走査で記述が取れずに `direct` で作った台は偽
+    /// （その modelName は仮の「nasne」で、作り手を表さない）。UDN は記述からしか得られないので、空かどうかで見分ける
+    public var isDescribed: Bool { !udn.isEmpty }
+
     /// SIE 製の個体のデバイス記述の在りか（DMS のポートの `/`。Buffalo 製は SSDP の LOCATION にだけある）
     static let descriptionRootPath = "/"
 

@@ -198,6 +198,16 @@ public struct LiveStatus: Sendable {
     /// EMM のお知らせの世代（`EMMMsg.generation`）。無ければ nil
     public var emmMessageGeneration: Int? { sections["EMMMsg"]?.generation }
 
+    /// B-CAS カードが入っているか（`BCASCardInsertStatus.status`）。0 はカードなし・1 は入っている
+    /// （2026-12-06・Buffalo 製で、カードを入れる前と後に読み比べた）。ほかの値と、項目が無いときは分からないので nil
+    public var isBCASCardInserted: Bool? {
+        switch sections["BCASCardInsertStatus"]?.raw.int("status") {
+        case 0: false
+        case 1: true
+        default: nil
+        }
+    }
+
     /// チューナーが選局中か（`tuningStatus.status`）。値の意味は未確定なので、0 以外を選局中と読む（推測）
     public var tuningStatus: Int? { sections["tuningStatus"]?.raw.int("status") }
 

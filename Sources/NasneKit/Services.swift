@@ -117,6 +117,12 @@ public protocol MediaLibraryService: Sendable {
     func updateID() async throws -> Int
 }
 
+/// 録画中の番組を止める（書き込み。自動で再試行しない）
+public protocol RecordingStopService: Sendable {
+    /// 録画中の予約を止める（止めるまでに録れた分は録画として残る）。ID は予約の一覧の item id
+    func stopRecording(scheduleID: String) async throws
+}
+
 /// 録画の再開位置の書き戻し（書き込み。自動で再試行しない）
 public protocol ResumePositionService: Sendable {
     /// 再開位置を書く（録画の頭からの秒。0 は再開位置を消す）
@@ -127,6 +133,7 @@ public protocol ResumePositionService: Sendable {
 
 extension WebAPIRegistrationService: RegistrationService {}
 extension WebAPIDeviceInfoService: DeviceInfoService {}
+extension WebAPIRecordingStopService: RecordingStopService {}
 
 extension DeviceInfoService {
     /// 既定は本体の情報から取る（試験の偽物のため。WebAPI の実装は boxNameGet だけを読む）
@@ -231,12 +238,15 @@ public struct NasneServices: Sendable {
     public let media: any MediaLibraryService
     /// 再開位置の書き戻し（無ければ書き戻さない。試験）
     public let resumePositions: (any ResumePositionService)?
+    /// 録画中の番組を止める（無ければ止める操作を出さない。試験）
+    public let recordingStop: (any RecordingStopService)?
     /// nasne の設定画面（nasne HOME）の URL。ブラウザで開く
     public let nasneHomeURL: URL
 
     public init(registration: RegisteredNasne, deviceInfo: any DeviceInfoService, schedules: any ScheduleService,
                 titles: any TitleCatalogService, programGuide: any ProgramGuideService, liveCatalog: any LiveCatalogService,
-                media: any MediaLibraryService, nasneHomeURL: URL, resumePositions: (any ResumePositionService)? = nil) {
+                media: any MediaLibraryService, nasneHomeURL: URL, resumePositions: (any ResumePositionService)? = nil,
+                recordingStop: (any RecordingStopService)? = nil) {
         self.registration = registration
         self.deviceInfo = deviceInfo
         self.schedules = schedules
@@ -246,6 +256,7 @@ public struct NasneServices: Sendable {
         self.media = media
         self.nasneHomeURL = nasneHomeURL
         self.resumePositions = resumePositions
+        self.recordingStop = recordingStop
     }
 
     /// 実機に向けた組み立て。control URL は記述（`device`）から解く。
@@ -254,16 +265,18 @@ public struct NasneServices: Sendable {
                             client: any HTTPExchanging) throws -> NasneServices {
         let profile = NasneProfiles.profile(for: device)
         let webAPI = WebAPITransport(host: registration.host, client: client, profile: profile)
+        let tokens = try registration.tokenProvider()
         let catalog = RecordingCatalogService(soap: SOAPTransport(client: client), device: device, profile: profile)
         return NasneServices(
             registration: registration,
             deviceInfo: WebAPIDeviceInfoService(transport: webAPI),
             schedules: catalog,
             titles: catalog,
-            programGuide: WebAPIProgramGuideService(transport: webAPI, tokens: try registration.tokenProvider()),
+            programGuide: WebAPIProgramGuideService(transport: webAPI, tokens: tokens),
             liveCatalog: DLNALiveCatalogService(catalog: catalog),
             media: DLNAMediaLibraryService(catalog: catalog),
             nasneHomeURL: webAPI.pageURL(webAPI.endpoints.nasneHome),
-            resumePositions: WebAPIResumePositionService(transport: webAPI))
+            resumePositions: WebAPIResumePositionService(transport: webAPI),
+            recordingStop: WebAPIRecordingStopService(transport: webAPI.authenticated(with: tokens)))
     }
 }
