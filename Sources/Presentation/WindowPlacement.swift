@@ -72,3 +72,70 @@ public struct WindowPlacement: Codable, Equatable, Sendable {
         return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
     }
 }
+
+/// 画面の並び（画面ごとの UUID と `frame`）。
+/// 見える範囲（`visibleFrame`）は含めない。全画面の出入り・メニューバーや Dock の表示で変わるが、窓を置き直す理由にはならないため
+public struct ScreenLayout: Equatable, Sendable {
+    public struct Screen: Equatable, Sendable {
+        public var displayUUID: String?
+        public var frame: CGRect
+
+        public init(displayUUID: String?, frame: CGRect) {
+            self.displayUUID = displayUUID
+            self.frame = frame
+        }
+    }
+
+    /// 並べる順は UUID と位置で決める（`NSScreen.screens` の順は、どの画面にキーの窓があるかで変わる）
+    public let screens: [Screen]
+
+    public init(_ screens: [Screen]) {
+        self.screens = screens.sorted {
+            ($0.displayUUID ?? "", $0.frame.minX, $0.frame.minY) < ($1.displayUUID ?? "", $1.frame.minX, $1.frame.minY)
+        }
+    }
+}
+
+/// 画面の構成が変わったという知らせが続いている間（最後の知らせから少し待つまで）のまとめ。
+///
+/// 知らせは画面をつないだ・外したときだけでなく、全画面の出入り（自分の窓でも、ほかのアプリでも）でも届く。
+/// 画面の並びが変わっていないのに置き直すと、その間に人が動かした窓が保存した画面へ戻された（保存もされない。2026-12-12）。
+/// 並びが変わっていなければ置き直さず、その間に人が動かした位置を保存する。スリープの前後は、画面が一度消えて戻ることがあり、
+/// 並びが同じでも macOS が窓を動かしているので、今までどおり置き直す
+public struct ScreenChangeEpisode: Equatable, Sendable {
+    /// 終わったときにすること
+    public enum Outcome: Equatable, Sendable {
+        /// 保存した位置へ置き直す（画面の並びが変わった・スリープを挟んだ）
+        case reposition
+        /// 置き直さず、人が動かした今の位置を保存する
+        case saveCurrentPosition
+        /// 何もしない
+        case keep
+    }
+
+    /// 最初の知らせより前の画面の並び（知らせは変わった後に届くので、前に覚えておいたもの）
+    public let layoutBefore: ScreenLayout
+    public private(set) var layoutChanged = false
+    public private(set) var includesSleep = false
+    public private(set) var movedByUser = false
+
+    public init(layoutBefore: ScreenLayout) {
+        self.layoutBefore = layoutBefore
+    }
+
+    /// 知らせが届いた（そのときの画面の並びと、スリープの前後の知らせか）
+    public mutating func noted(layout: ScreenLayout, isSleep: Bool) {
+        if layout != layoutBefore { layoutChanged = true }
+        if isSleep { includesSleep = true }
+    }
+
+    /// 知らせが続いている間に、人が窓を動かした・大きさを変えた（このときは保存しないので覚えておく）
+    public mutating func userMoved() {
+        movedByUser = true
+    }
+
+    public func outcome(layoutAfter: ScreenLayout) -> Outcome {
+        if includesSleep || layoutChanged || layoutAfter != layoutBefore { return .reposition }
+        return movedByUser ? .saveCurrentPosition : .keep
+    }
+}

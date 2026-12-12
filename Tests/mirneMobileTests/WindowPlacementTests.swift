@@ -73,3 +73,50 @@ struct WindowPlacementTests {
         #expect(WindowPlacement.frame(fromAutosave: "") == nil)
     }
 }
+
+// 画面の構成が変わったという知らせの間のまとめ（並びが変わったときだけ置き直す）
+struct ScreenChangeEpisodeTests {
+    private let two = ScreenLayout([
+        .init(displayUUID: "B", frame: CGRect(x: 2056, y: 0, width: 2560, height: 1440)),
+        .init(displayUUID: "A", frame: CGRect(x: 0, y: 0, width: 2056, height: 1329)),
+    ])
+    private let one = ScreenLayout([.init(displayUUID: "A", frame: CGRect(x: 0, y: 0, width: 2056, height: 1329))])
+
+    @Test func 並びは画面の順によらない() {
+        #expect(two == ScreenLayout(two.screens.reversed()))
+    }
+
+    @Test func 並びが変わらず人が動かしていなければ何もしない() {
+        var episode = ScreenChangeEpisode(layoutBefore: two)
+        episode.noted(layout: two, isSleep: false)
+        #expect(episode.outcome(layoutAfter: two) == .keep)
+    }
+
+    @Test func 並びが変わらず人が動かしたら今の位置を保存する() {
+        var episode = ScreenChangeEpisode(layoutBefore: two)
+        episode.noted(layout: two, isSleep: false)
+        episode.userMoved()
+        #expect(episode.outcome(layoutAfter: two) == .saveCurrentPosition)
+    }
+
+    @Test func 途中で並びが変わったら最後に戻っていても置き直す() {
+        var episode = ScreenChangeEpisode(layoutBefore: two)
+        episode.noted(layout: one, isSleep: false)
+        episode.userMoved()
+        episode.noted(layout: two, isSleep: false)
+        #expect(episode.outcome(layoutAfter: two) == .reposition)
+    }
+
+    @Test func 終わったときに並びが違えば置き直す() {
+        var episode = ScreenChangeEpisode(layoutBefore: two)
+        episode.noted(layout: two, isSleep: false)
+        #expect(episode.outcome(layoutAfter: one) == .reposition)
+    }
+
+    @Test func スリープを挟んだら並びが同じでも置き直す() {
+        var episode = ScreenChangeEpisode(layoutBefore: two)
+        episode.noted(layout: two, isSleep: true)
+        episode.userMoved()
+        #expect(episode.outcome(layoutAfter: two) == .reposition)
+    }
+}

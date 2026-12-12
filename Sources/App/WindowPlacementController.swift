@@ -117,6 +117,10 @@ final class WindowPlacementController {
     private var applyingFrame = false
     /// 画面の構成が変わっている間・スリープの前後
     private var reconfiguring = false
+    /// 画面の構成が変わったという知らせが続いている間のまとめ（`reconfiguring` の間だけある）
+    private var screenChange: ScreenChangeEpisode?
+    /// 最後に知っている画面の並び（知らせは変わった後に届くので、前の並びとして覚えておく）
+    private var knownLayout: ScreenLayout?
     private var isFullScreen = false
     /// 保存した位置と大きさの写し（窓を動かしている間、移動の知らせのたびに設定から JSON を読み直さない）
     private var placementCache: WindowPlacement??
@@ -155,6 +159,7 @@ final class WindowPlacementController {
             self.window = window
             observe(window)
         }
+        if screenChange == nil { knownLayout = ScreenLayout.current() }
         closed = false
         restored = false
         restoreTask?.cancel()
@@ -279,9 +284,24 @@ final class WindowPlacementController {
         storedPlacement = placement
     }
 
-    /// 画面の構成が落ち着いたら、保存した位置へ置き直す（保存先が無ければプライマリを基準に）
+    /// 画面の構成が落ち着いたら、保存した位置へ置き直す（保存先が無ければプライマリを基準に）。
+    /// 画面の並びが変わっていなければ置き直さず、その間に人が動かした位置を保存する（`ScreenChangeEpisode`）
     private func reposition() {
         reconfiguring = false
+        let layout = ScreenLayout.current()
+        let outcome = screenChange?.outcome(layoutAfter: layout) ?? .reposition
+        screenChange = nil
+        knownLayout = layout
+        switch outcome {
+        case .keep:
+            return
+        case .saveCurrentPosition:
+            logger.info("\(self.name, privacy: .public)：画面の並びは変わっていないので置き直さず、その間に動かした位置を保存した")
+            save(userInitiated: true)
+            return
+        case .reposition:
+            break
+        }
         guard let window, restored, !closed, !isFullScreen, let placement = storedPlacement else { return }
         let size = window.frame.size
         let target = placement.displayUUID.flatMap(NSScreen.screen(forUUID:))
@@ -313,7 +333,7 @@ final class WindowPlacementController {
                 MainActor.assumeIsolated { self?.windowDidMove() }
             },
             center.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.save(userInitiated: true) }
+                MainActor.assumeIsolated { self?.windowDidEndLiveResize() }
             },
             center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.closed = true }
@@ -333,16 +353,16 @@ final class WindowPlacementController {
                 MainActor.assumeIsolated { self?.isFullScreen = false }
             },
             center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.screensChanging() }
+                MainActor.assumeIsolated { self?.screensChanging(isSleep: false) }
             },
             workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.screensChanging() }
+                MainActor.assumeIsolated { self?.screensChanging(isSleep: true) }
             },
             workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.screensChanging() }
+                MainActor.assumeIsolated { self?.screensChanging(isSleep: true) }
             },
             workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.screensChanging() }
+                MainActor.assumeIsolated { self?.screensChanging(isSleep: true) }
             },
         ]
     }
@@ -355,11 +375,28 @@ final class WindowPlacementController {
     private func windowDidMove() {
         guard let window, !applyingFrame, !window.inLiveResize else { return }
         // 人が動かした（画面の構成が変わっている間・全画面の間は save が捨てる）
+        noteUserMoveWhileReconfiguring()
+        save(userInitiated: true)
+    }
+
+    /// 画面の構成が変わっている間に人が動かした（その間は保存しないので、置き直すかを決めるときのために覚える）
+    private func noteUserMoveWhileReconfiguring() {
+        guard reconfiguring, !isFullScreen else { return }
+        screenChange?.userMoved()
+    }
+
+    /// 大きさを変え終えた。自分で位置と大きさを当てている間（`setFrameAsUserSize` の中）にも届くので、そのときは保存しない
+    /// （mirne の番組表の窓で、当てた位置に置けなかったとき、macOS が残した位置を人が決めたものとして保存し、保存先の画面が変わった。2026-12-12）
+    private func windowDidEndLiveResize() {
+        guard !applyingFrame else { return }
+        noteUserMoveWhileReconfiguring()
         save(userInitiated: true)
     }
 
     /// 画面の構成が変わり始めた・スリープの前後。最後の通知から待って 1 回だけ置き直す
-    private func screensChanging() {
+    private func screensChanging(isSleep: Bool) {
+        if screenChange == nil { screenChange = ScreenChangeEpisode(layoutBefore: knownLayout ?? ScreenLayout.current()) }
+        screenChange?.noted(layout: ScreenLayout.current(), isSleep: isSleep)
         reconfiguring = true
         repositionTask?.cancel()
         repositionTask = Task { [weak self] in
@@ -367,6 +404,13 @@ final class WindowPlacementController {
             guard !Task.isCancelled else { return }
             self?.reposition()
         }
+    }
+}
+
+extension ScreenLayout {
+    /// 今の画面の並び
+    @MainActor static func current() -> ScreenLayout {
+        ScreenLayout(NSScreen.screens.map { Screen(displayUUID: $0.displayUUID, frame: $0.frame) })
     }
 }
 

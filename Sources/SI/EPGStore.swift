@@ -40,6 +40,10 @@ public struct EPGStoreError: Error, LocalizedError {
 ///
 /// 番組はネットワーク・TS・サービス・イベントの ID の組で一意に決まる。届いたセクションの版が変わったら、
 /// そのセクションに載っていた番組を消してから入れ直す（時間が動いた番組は別のセクションへ移ることがある）。
+/// ただし、届いた時点でもう始まっている番組は消さない。セクションの番号は「今日の 0 時から 3 時間ずつ」の区切りで、
+/// 日付が変わると局は同じ番号を次の日に使い直すので、番号だけで消すと前の日の番組（終わった番組と、0 時をまたいで
+/// 放送中の番組）まで消える。0 時をまたぐ番組は新しい日の番組表に載らないので、消すと戻らない（2026-12-13 に、
+/// 0 時を過ぎた番組表で放送中の番組が空白になった）。始まった番組を局が送り直したとき（延長など）は、ID が同じなので上書きされる
 /// 書き込みは自分の直列のキューで行い、呼び出し側（受信の道筋・画面）を待たせない。読み出しは同じキューで待って返す。
 public final class EPGStore: @unchecked Sendable {
     /// 番組表の場所（`~/Library/Application Support/mirne-mobile/epg.sqlite`）
@@ -74,9 +78,14 @@ public final class EPGStore: @unchecked Sendable {
             do {
                 try database.transaction {
                     for section in schedule {
-                        try database.execute("DELETE FROM events WHERE network_id = ? AND transport_stream_id = ? AND service_id = ? AND table_id = ? AND section_number = ?",
+                        // 届いた時点でもう始まっている番組は消さない（型の説明）
+                        try database.execute("""
+                            DELETE FROM events WHERE network_id = ? AND transport_stream_id = ? AND service_id = ? AND table_id = ? AND section_number = ?
+                              AND (start IS NULL OR start > ?)
+                            """,
                                     [.integer(section.originalNetworkID), .integer(section.transportStreamID), .integer(section.serviceID),
-                                     .integer(section.tableID), .integer(section.sectionNumber)], reuse: true)
+                                     .integer(section.tableID), .integer(section.sectionNumber),
+                                     .double(receivedAt.timeIntervalSince1970)], reuse: true)
                         for event in section.events {
                             // 拡張形式の「番組名」から番組名を取った番組は、基本情報の番組（番組名と概要がある）を上書きしない
                             try database.execute("""

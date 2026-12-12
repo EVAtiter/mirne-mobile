@@ -180,12 +180,13 @@ struct ViewerChoiceMenu<Label: View>: View {
         .fixedSize(horizontal: !truncatesLabel, vertical: true)
     }
 
+    /// 選んでいる項目の印は、メニューの項目のチェックマークで出す（`Toggle`）。
+    /// 印を画像（`checkmark` のシンボル）で付けると、macOS 27 が既定でメニューの項目の画像を隠すので、印が出なかった（2026-12-12）。
+    /// 選んでいる項目を選び直しても、ほかの項目と同じく `action` を呼ぶ（ボタンだったときと同じ）
     private func buttons(_ choices: [ViewerChoice]) -> some View {
         ForEach(choices) { choice in
-            Button(action: choice.action) {
-                if choice.isSelected { SwiftUI.Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
-            }
-            .disabled(choice.isDisabled)
+            Toggle(choice.title, isOn: Binding(get: { choice.isSelected }, set: { _ in choice.action() }))
+                .disabled(choice.isDisabled)
         }
     }
 }

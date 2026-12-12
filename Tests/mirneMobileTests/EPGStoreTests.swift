@@ -126,6 +126,34 @@ struct EPGStoreTests {
         #expect(events(store) == [21])
     }
 
+    @Test("日付が変わって局がセクションの番号を次の日に使い直しても、前の日の番組と 0 時をまたいで放送中の番組は残す")
+    func keepsStartedEventsWhenSegmentsRotate() throws {
+        let file = temporaryFile()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let store = try EPGStore(fileURL: file)
+        // 11/04 の番組表：セクション 0 が 0〜3 時、セクション 56 が 21〜24 時
+        store.save([section(sectionNumber: 0, events: [
+            .init(eventID: 40, start: SISample.time(2026, 11, 4, 1, 0), hours: 1, minutes: 0, title: SISample.title),
+        ])], receivedAt: now)
+        store.save([section(sectionNumber: 56, events: [
+            .init(eventID: 41, start: SISample.time(2026, 11, 4, 23, 50), hours: 0, minutes: 20, title: SISample.title),
+        ])], receivedAt: now)
+        // 11/05 0:01 に日付が変わり、同じ番号が 11/05 の区切りになった（0 時をまたぐ番組 41 は載らない）
+        let afterMidnight = SISample.date(2026, 11, 5, 0, 1)
+        store.save([section(sectionNumber: 0, events: [
+            .init(eventID: 50, start: SISample.time(2026, 11, 5, 0, 10), hours: 1, minutes: 0, title: SISample.next),
+        ])], receivedAt: afterMidnight)
+        store.save([section(sectionNumber: 56, events: [
+            .init(eventID: 51, start: SISample.time(2026, 11, 5, 22, 0), hours: 1, minutes: 0, title: SISample.next),
+        ])], receivedAt: afterMidnight)
+        store.flush()
+        #expect(events(store) == [40, 41, 50, 51])
+        // まだ始まっていない番組は、今までどおり新しい版で入れ替わる
+        store.save([section(sectionNumber: 56, events: [])], receivedAt: afterMidnight)
+        store.flush()
+        #expect(events(store) == [40, 41, 50])
+    }
+
     @Test("終わってから 1 日を過ぎた番組を消す")
     func prunesOldEvents() throws {
         let file = temporaryFile()

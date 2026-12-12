@@ -53,6 +53,10 @@ enum GuideLayout {
     /// この間に位置がずれたら送り直す（2026-12-07 に、戻されて 4 時の番組表が出るのを見つけた。戻すのは SwiftUI の中で、こちらからは止められない）。
     /// 戻されるのは送ってから 0.1〜0.4 秒の間だったので、余裕を見た値。体感に関わるので、変えるときは実機で確かめる
     static let scrollSettleDuration: TimeInterval = 1.0
+    /// 送り先が覚えている値と同じ位置へ送り直すときに、ずらす量。位置がいちばん上へ戻されても、SwiftUI が覚えている送り先の値
+    /// （`ScrollPosition.point`）が前の値のまま残ることがあり、同じ値へ送っても何もしない（2026-12-12 に、mirne で 4 時のまま止まるのを見つけた）。
+    /// 値を変えるために少しだけずらす。目に見えない量にする
+    static let scrollNudge: CGFloat = 0.5
     /// 局名の行・時刻の列・左上の角の背景。番組の欄（白・ジャンルの色）と分けて、表の枠として見せる。
     /// 3 つとも同じ不透明の色にする（局名の行は半透明の `.bar`、時刻の列は白で揃っていなかった。時刻の列は番組の欄の上に重なるので、透けない色が要る）
     static var frameBackground: Color { Color.windowBackground }
@@ -445,7 +449,17 @@ struct GuideView: View {
     private func scrollVertically(to y: CGFloat, in table: GuideTable) {
         settlingScroll = nil
         let limit = CGFloat(table.days.count - 1) * GuideLayout.dayHeight + (GuideLayout.dayHeight - GuideLayout.hourHeight)
-        position.scrollTo(point: CGPoint(x: scroll.x, y: min(max(y, 0), max(limit, 0))))
+        scrollGuide(to: CGPoint(x: scroll.x, y: min(max(y, 0), max(limit, 0))))
+    }
+
+    /// 縦横の位置へ送る（番組表の位置を送るのはすべてここを通す）。送り先が覚えている値と同じなら少しずらして送る（`GuideLayout.scrollNudge`）。
+    /// 位置が戻されても覚えている値は残ることがあり、同じ値へ送っても SwiftUI が何もしないため
+    private func scrollGuide(to point: CGPoint) {
+        var target = point
+        if let current = position.point, abs(current.x - point.x) < GuideLayout.scrollNudge, abs(current.y - point.y) < GuideLayout.scrollNudge {
+            target.y += point.y >= GuideLayout.scrollNudge ? -GuideLayout.scrollNudge : GuideLayout.scrollNudge
+        }
+        position.scrollTo(point: target)
     }
 
     /// 今の時刻の `hoursBeforeNow` 時間前の行へ、左端から（今までの「現在」と同じ）
@@ -454,7 +468,7 @@ struct GuideView: View {
         let now = Date()
         let hour = table.span.contains(now) ? Int(now.timeIntervalSince(table.span.start) / 3600) - GuideLayout.hoursBeforeNow : 0
         let point = CGPoint(x: 0, y: CGFloat(max(hour, 0)) * GuideLayout.hourHeight)
-        position.scrollTo(point: point)
+        scrollGuide(to: point)
         settlingScroll = (point, now.addingTimeInterval(GuideLayout.scrollSettleDuration))
     }
 
@@ -463,7 +477,7 @@ struct GuideView: View {
         guard let settling = settlingScroll else { return }
         guard Date() < settling.until else { settlingScroll = nil; return }
         if abs(offset.x - settling.point.x) > 1 || abs(offset.y - settling.point.y) > 1 {
-            position.scrollTo(point: settling.point)
+            scrollGuide(to: settling.point)
         }
     }
 
