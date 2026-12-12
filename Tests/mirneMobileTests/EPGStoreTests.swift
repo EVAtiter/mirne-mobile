@@ -197,24 +197,3 @@ struct EPGStoreTests {
         #expect(store.storedServices().map(\.serviceID) == [1024, 1025])
     }
 }
-
-@Suite("BroadcastInformation の番組表の受け渡し")
-@MainActor
-struct BroadcastInformationScheduleHandoffTests {
-    @Test("番組表のセクションだけを、届いた時刻と一緒に渡す")
-    func handsScheduleSections() {
-        let information = BroadcastInformation()
-        var handed: [(Int, Date)] = []
-        information.onSchedule = { sections, at in handed.append((sections.count, at)) }
-        let generation = information.begin()
-        let now = SISample.date(2026, 11, 4, 21, 30)
-        let event = SISample.Event(eventID: 1, start: SISample.time(2026, 11, 4, 22, 0), hours: 1, minutes: 0, title: SISample.title)
-        information.apply([
-            .eventSection(SITables.parseEIT(SISample.eit(tableID: 0x4E, serviceID: 1024, version: 0, sectionNumber: 0, events: [event]))!),
-            .eventSection(SITables.parseEIT(SISample.eit(tableID: 0x50, serviceID: 1024, version: 0, sectionNumber: 8, events: [event]))!),
-        ], receivedAt: now, generation: generation)
-        #expect(handed.count == 1)
-        #expect(handed.first?.0 == 1)
-        #expect(handed.first?.1 == now)
-    }
-}

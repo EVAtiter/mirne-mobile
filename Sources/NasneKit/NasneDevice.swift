@@ -29,8 +29,9 @@ public struct NasneDevice: Sendable, Equatable {
     public static let nasneModelName = "nasne"
     /// Buffalo 製の個体の modelName（実測。manufacturer は Buffalo Inc.）
     public static let buffaloNasneModelName = "buffalo-nasne"
-    /// nasne と見なす modelName（実測したものだけ）
-    public static let nasneModelNames: Set<String> = [nasneModelName, buffaloNasneModelName]
+    /// nasne と見なす modelName（実測したものだけ）。頼み方の表（`NasneProfiles.all`）に載っている modelName の全部
+    /// （表の組を足せば、発見でもその台を nasne と見なす。前は同じ集合を 2 か所に書いていた。2026-12-12）
+    public static var nasneModelNames: Set<String> { NasneProfiles.all.reduce(into: []) { $0.formUnion($1.modelNames) } }
 
     public var isNasne: Bool { Self.nasneModelNames.contains(modelName) }
 
@@ -44,7 +45,12 @@ public struct NasneDevice: Sendable, Equatable {
     /// サービスの control URL。デバイス記述に無ければ、実測した既定のパスで作る
     public func controlURL(for service: SOAPService) -> URL {
         if let url = services[service.serviceType]?.controlURL { return url }
-        return Self.url(host: host, port: service.defaultPort, path: service.fallbackControlPaths[0])
+        return Self.fallbackControlURL(host: host, service: service)
+    }
+
+    /// 実測した既定のパスの control URL（記述に無いとき・手で入れたアドレスから作るときで共通）
+    static func fallbackControlURL(host: String, service: SOAPService) -> URL {
+        url(host: host, port: service.defaultPort, path: service.fallbackControlPaths[0])
     }
 
     static func url(host: String, port: Int, path: String) -> URL {
@@ -62,7 +68,7 @@ public struct NasneDevice: Sendable, Equatable {
         for service in profile.soap.knownServices {
             services[service.serviceType] = UPnPServiceInfo(
                 serviceType: service.serviceType,
-                controlURL: url(host: host, port: service.defaultPort, path: service.fallbackControlPaths[0]),
+                controlURL: fallbackControlURL(host: host, service: service),
                 scpdURL: nil, eventSubURL: nil)
         }
         return NasneDevice(host: host, descriptionURL: url(host: host, port: profile.ports.dms, path: descriptionRootPath),

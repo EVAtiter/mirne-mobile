@@ -92,7 +92,7 @@ public enum ProgramGuideFiles {
     }
 
     /// 番組表を取り直す放送の種類（控えのファイルを消すときに数える）
-    static let guideBands = [BroadcastingType.terrestrial, BroadcastingType.bs, BroadcastingType.cs]
+    static let guideBands = BroadcastingType.all
 
     /// 本体・隣のファイル・版数表の控えのパス
     static func paths(storeURL: URL) -> [String] {

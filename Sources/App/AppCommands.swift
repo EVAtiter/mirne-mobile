@@ -53,7 +53,7 @@ struct AppCommands: Commands {
     }
 }
 
-/// 主ウインドウへ頼む項目（主ウインドウを前に出し、要るなら画面を切り替えてから頼む）
+/// 主ウインドウへ頼む項目（主ウインドウを前に出してから、iPad と共通の `MainCommandMenuButton` で頼む）
 private struct MainCommandButton: View {
     let environment: AppEnvironment
     let title: String
@@ -61,15 +61,10 @@ private struct MainCommandButton: View {
     /// 切り替える画面（nil なら切り替えない）
     let section: MainSection?
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
 
     var body: some View {
-        Button(title) {
-            openWindow(id: MainWindowID.main)
-            if let section { selection = section }
-            environment.mainCommands.request(request)
-        }
-        .disabled(environment.services == nil)
+        MainCommandMenuButton(environment: environment, title: title, request: request, section: section,
+                              reveal: { openWindow(id: MainWindowID.main) })
     }
 }
 
@@ -77,7 +72,7 @@ private struct MainCommandButton: View {
 
 private struct FileMenuItems: View {
     let environment: AppEnvironment
-    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
+    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = MainWindowSettingsKey.defaultSection
 
     var body: some View {
         // 局の一覧は予約の画面が開いたときに読むので、ここでは登録していれば押せる（読めなければ画面がシートを出さない）
@@ -97,7 +92,7 @@ private struct FileMenuItems: View {
         case .schedules:
             Button("予約を削除…") { environment.mainCommands.request(.deleteSchedule) }
                 .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(environment.mainCommands.schedules?.selectedSchedule == nil || !environment.isNasneOnline)
+                .disabled(!canDeleteSchedule)
         default:
             Button("削除…") {}
                 .keyboardShortcut(.delete, modifiers: .command)
@@ -110,6 +105,12 @@ private struct FileMenuItems: View {
               let model = environment.mainCommands.recordings, let title = model.selectedTitle else { return false }
         return model.deletionBlocker(title) == nil
     }
+
+    /// 予約を削除できるか（予約のシートの削除のボタンと同じ決まり：録画中の予約は消さない・つながっていないときは押せない）
+    private var canDeleteSchedule: Bool {
+        guard let schedule = environment.mainCommands.schedules?.selectedSchedule else { return false }
+        return ScheduleTiming(schedule, now: Date()).allowsDeletion && environment.isNasneOnline
+    }
 }
 
 // MARK: - コントロール
@@ -118,6 +119,7 @@ private struct FileMenuItems: View {
 private struct PlaybackStartMenuItems: View {
     let environment: AppEnvironment
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = MainWindowSettingsKey.defaultSection
 
     var body: some View {
         Button("ライブで見る") {
@@ -125,7 +127,7 @@ private struct PlaybackStartMenuItems: View {
             Task { await environment.startLive() }
         }
         .keyboardShortcut("l", modifiers: .command)
-        .disabled(environment.live == nil || !environment.isNasneOnline)
+        .disabled(!environment.canWatchLive)
 
         // 選んだ録画の再生（名前は一覧の下の欄のボタンと同じ）
         let actions = playActions
@@ -144,21 +146,18 @@ private struct PlaybackStartMenuItems: View {
         }
     }
 
-    /// 選んだ録画の再生のボタン（一覧の下の欄と同じ。押せなければ空）
+    /// 選んだ録画の再生のボタン（一覧の下の欄と同じ。押せなければ空）。録画の画面を開いているときだけ
+    /// （頼みを受けるのが録画の画面なので。録画を削除…と同じ）
     private var playActions: [RecordingPlayAction] {
-        guard let model = environment.mainCommands.recordings, let title = model.selectedTitle else { return [] }
-        let panel = RecordingPlayPanel.make(title: title, state: model.viewingState(of: title), canPlay: model.canPlay,
-                                            isStarting: environment.playback.state.isStarting, isRefreshing: model.isRefreshing,
-                                            isOffline: model.isOffline)
-        guard case .actions(let actions, let fromStart) = panel else { return [] }
+        guard selection == .recordings, let model = environment.mainCommands.recordings, let title = model.selectedTitle,
+              case .actions(let actions, let fromStart) = model.playPanel(for: title, isStarting: environment.playback.state.isStarting)
+        else { return [] }
         return actions + (fromStart.map { [$0] } ?? [])
     }
 
+    /// 録画の画面へ頼む（再生・窓を開く・カードを閉じるは、カードの再生のボタンと同じ処理が受け持つ）
     private func play(_ action: RecordingPlayAction) {
-        guard let model = environment.mainCommands.recordings, let title = model.selectedTitle,
-              model.canPlay, !environment.playback.state.isStarting else { return }
-        environment.playFromList(title, action)
-        openWindow(id: ViewerWindowID.main)
+        environment.mainCommands.request(.playRecording(action))
     }
 }
 
@@ -175,9 +174,7 @@ private struct ControlMenuItems: View {
         let live = playback.kind == .live
         let recording = playing && !live
 
-        Button(playback.state == .paused ? "再生" : "一時停止") {
-            playback.state == .paused ? playback.resume() : playback.pause()
-        }
+        Button(playback.state == .paused ? "再生" : "一時停止") { environment.togglePause() }
         .keyboardShortcut(.space, modifiers: [])
         .disabled(!viewer || !playing)
 
@@ -190,7 +187,7 @@ private struct ControlMenuItems: View {
 
         Button("画質を切り替える") { environment.cycleQuality() }
             .keyboardShortcut("q", modifiers: [])
-            .disabled(!viewer || environment.qualityChoices.count < 2 || playback.state.isStarting)
+            .disabled(!viewer || !environment.canChangeQuality)
         Button(recording && playback.playbackRate != PlaybackRatePolicy.normal
                ? "再生速度を切り替える（いま \(PlaybackRatePolicy.label(playback.playbackRate))）" : "再生速度を切り替える") {
             playback.cycleRate()
@@ -210,7 +207,7 @@ private struct ControlMenuItems: View {
             ForEach(LiveRemoteKeys.keys, id: \.number) { key in
                 Button(stationTitle(key.number)) { environment.selectLive(remoteKey: key.number) }
                     .keyboardShortcut(KeyEquivalent(key.character), modifiers: [])
-                    .disabled(!viewer || !live || !hasStation(key.number))
+                    .disabled(!viewer || !live || environment.liveStation(remoteKey: key.number) == nil)
             }
         }
         .disabled(!viewer || !live)
@@ -235,25 +232,18 @@ private struct ControlMenuItems: View {
         Toggle("ミュート", isOn: Binding(get: { playback.isMuted }, set: { playback.isMuted = $0 }))
             .keyboardShortcut("m", modifiers: [])
             .disabled(!viewer)
-        Button("音量を上げる") { playback.volume = min(1, playback.volume + ViewerVolumeStep.increment) }
+        Button("音量を上げる") { environment.stepVolume(up: true) }
             .keyboardShortcut(.upArrow, modifiers: .command)
             .disabled(!viewer)
-        Button("音量を下げる") { playback.volume = max(0, playback.volume - ViewerVolumeStep.increment) }
+        Button("音量を下げる") { environment.stepVolume(up: false) }
             .keyboardShortcut(.downArrow, modifiers: .command)
             .disabled(!viewer)
     }
 
-    /// リモコンキーの項目の名前（「1　局名」。局が無ければキーだけ）
+    /// リモコンキーの項目の名前（「1　局名」。替わる先の局が無ければ〔BS・CS を見ているときも〕キーだけ）
     private func stationTitle(_ number: Int) -> String {
-        guard let live = environment.live,
-              let station = LiveLineup.station(remoteKey: number, in: live.stations(showsSubchannels: AppEnvironment.showsSubchannels))
-        else { return "\(number)" }
+        guard let station = environment.liveStation(remoteKey: number) else { return "\(number)" }
         return "\(number)　\(station.channel.serviceName)"
-    }
-
-    private func hasStation(_ number: Int) -> Bool {
-        guard let live = environment.live else { return false }
-        return LiveLineup.station(remoteKey: number, in: live.stations(showsSubchannels: AppEnvironment.showsSubchannels)) != nil
     }
 }
 
@@ -262,21 +252,13 @@ private struct ControlMenuItems: View {
 private struct ViewMenuItems: View {
     let environment: AppEnvironment
     @Environment(\.openWindow) private var openWindow
-    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
     @AppStorage(MainWindowSettingsKey.textSize) private var textSize = MainTextSize.initial.rawValue
     @FocusedValue(\.viewerIsKey) private var viewerIsKey
 
     var body: some View {
         let registered = environment.services != nil
-        // 中央の切り替えと同じ
-        ForEach(Array(MainSection.allCases.enumerated()), id: \.element) { index, section in
-            Button(section.title) {
-                openWindow(id: MainWindowID.main)
-                selection = section
-            }
-            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-            .disabled(!registered)
-        }
+        // 中央の切り替えと同じ（iPad のメニューと共通）
+        MainSectionMenuItems(environment: environment, reveal: { openWindow(id: MainWindowID.main) })
         Divider()
         MainCommandButton(environment: environment, title: "番組表の「現在」へ", request: .guideNow, section: .guide)
         Divider()

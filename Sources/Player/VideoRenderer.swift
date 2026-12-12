@@ -202,7 +202,7 @@ public final class VideoRenderer {
     public var avSync: AVSyncRecorder { core.avSync }
 
     /// 今の見込みの遅れ（ミリ秒。表示用）
-    public var presentationDelayMilliseconds: Double { Double(core.presentationDelay.value) / 90.0 }
+    public var presentationDelayMilliseconds: Double { MPEGClock.milliseconds(core.presentationDelay.value) }
     /// 今の見込みの遅れ（90 kHz）。字幕も映像と同じく、このぶん先の時刻のものを出す
     public var presentationDelayTicks: Int64 { core.presentationDelay.value }
     /// 最後に描いたフレームの表示アスペクト比（まだ描いていなければ nil）。字幕を映像の矩形に重ねるのに使う
@@ -590,7 +590,7 @@ final class VideoRenderCore: NSObject, CAMetalDisplayLinkDelegate, @unchecked Se
             frameToShow = frames.frame(at: now)
             if let frame = frameToShow {
                 (field, fieldStart) = selectField(frame, at: now, statistics: &statistics)
-                firstField = now - frame.pts < MPEG2FrameRate.frameDuration90k(code: frame.sequence.frameRateCode) / 2
+                firstField = !MPEG2FrameRate.isSecondField(elapsed: now - frame.pts, code: frame.sequence.frameRateCode)
                 if frame.pts != currentFrame?.pts {
                     previousFrame = currentFrame
                     currentFrame = frame
@@ -640,7 +640,7 @@ final class VideoRenderCore: NSObject, CAMetalDisplayLinkDelegate, @unchecked Se
                 }
                 recorder.markPresented(epoch: drawnEpoch, host: host)
                 delay.update(media - clockAtDraw)
-                recorder.record(milliseconds: Double(media - fieldStart) / 90.0)
+                recorder.record(milliseconds: MPEGClock.milliseconds(media - fieldStart))
             }
         }
         #endif
@@ -684,11 +684,10 @@ final class VideoRenderCore: NSObject, CAMetalDisplayLinkDelegate, @unchecked Se
 
     /// bob のとき、時刻 now に表示するフィールド（トップファーストなら前半がトップ）と、その表示開始時刻
     private func selectField(_ frame: DecodedFrame, at now: Int64, statistics: inout DrawStatistics) -> (UInt32, Int64) {
-        let frameDuration = MPEG2FrameRate.frameDuration90k(code: frame.sequence.frameRateCode)
-        let elapsed = now - frame.pts
-        let second = elapsed >= frameDuration / 2
-        let fieldStart = frame.pts + (second ? frameDuration / 2 : 0)
-        statistics.lateness = Double(now - fieldStart) / 90.0
+        let fieldDuration = MPEG2FrameRate.fieldDuration90k(code: frame.sequence.frameRateCode)
+        let second = MPEG2FrameRate.isSecondField(elapsed: now - frame.pts, code: frame.sequence.frameRateCode)
+        let fieldStart = frame.pts + (second ? fieldDuration : 0)
+        statistics.lateness = MPEGClock.milliseconds(now - fieldStart)
         let top: UInt32 = frame.picture.topFieldFirst ? 0 : 1
         return (second ? 1 - top : top, fieldStart)
     }
@@ -799,14 +798,10 @@ final class VideoRenderCore: NSObject, CAMetalDisplayLinkDelegate, @unchecked Se
         return PlaneTexture(buffer: buffer, plane: plane, reference: reference, texture: texture)
     }
 
-    /// 表示のアスペクト比を保って画面に収める倍率（1 未満の側に黒帯が入る）
+    /// 表示のアスペクト比を保って画面に収める倍率（1 未満の側に黒帯が入る。字幕と同じ `VideoFit`）
     private func letterboxScale(displayAspect: Double, drawable: CGSize) -> SIMD2<Float> {
-        guard drawable.width > 0, drawable.height > 0 else { return SIMD2(1, 1) }
-        let viewAspect = drawable.width / drawable.height
-        if viewAspect > displayAspect {
-            return SIMD2(Float(displayAspect / viewAspect), 1)
-        }
-        return SIMD2(1, Float(viewAspect / displayAspect))
+        let fraction = VideoFit.fraction(displayAspect: displayAspect, in: drawable)
+        return SIMD2(Float(fraction.width), Float(fraction.height))
     }
 }
 
@@ -858,20 +853,36 @@ extension Duration {
     }
 }
 
-/// MPEG-2 の frame_rate_code
+/// MPEG-2 の frame_rate_code。描画（1 フレームの長さ）と、H.264 の SPS を MPEG-2 の言葉に写すとき（フレームレート）で同じ表を使う
+/// （前は 2 つの表があった。2026-12-12 にまとめた）
 enum MPEG2FrameRate {
-    /// 1 フレームの長さ（90 kHz）
+    /// frame_rate_code → フレームレートと、1 フレームの長さ（90 kHz）
+    static let table: [(code: UInt8, rate: Double, duration90k: Int64)] = [
+        (1, 24000.0 / 1001, 3754),   // 23.976
+        (2, 24, 3750),
+        (3, 25, 3600),
+        (4, 30000.0 / 1001, 3003),   // 29.97（地上デジタル放送）
+        (5, 30, 3000),
+        (6, 50, 1800),
+        (7, 60000.0 / 1001, 1502),   // 59.94
+        (8, 60, 1500),
+    ]
+    /// 分からないときの frame_rate_code（29.97。日本の放送）
+    static let defaultCode: UInt8 = 4
+    private static let defaultDuration90k: Int64 = 3003
+
+    /// 1 フレームの長さ（90 kHz）。表に無い符号は 29.97 の長さ
     static func frameDuration90k(code: UInt8) -> Int64 {
-        switch code {
-        case 1: 3754   // 23.976
-        case 2: 3750   // 24
-        case 3: 3600   // 25
-        case 4: 3003   // 29.97（地上デジタル放送）
-        case 5: 3000   // 30
-        case 6: 1800   // 50
-        case 7: 1502   // 59.94
-        case 8: 1500   // 60
-        default: 3003
-        }
+        table.first { $0.code == code }?.duration90k ?? defaultDuration90k
+    }
+
+    /// 1 フィールドの長さ（90 kHz。フレームの半分。インターレースの前半・後半の境目）
+    static func fieldDuration90k(code: UInt8) -> Int64 {
+        frameDuration90k(code: code) / 2
+    }
+
+    /// フレームの頭から `elapsed` 経ったところが、後半のフィールドか
+    static func isSecondField(elapsed: Int64, code: UInt8) -> Bool {
+        elapsed >= fieldDuration90k(code: code)
     }
 }

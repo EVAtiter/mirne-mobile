@@ -12,6 +12,8 @@ enum MainRequest: Equatable {
     case guideNow
     /// ライブで見る（前に見た局。iPad のメニューから。macOS のメニューは視聴ウィンドウを直に開く）
     case watchLive
+    /// 選んだ録画を再生する（Mac のファイルのメニューから。録画の画面がカードの再生のボタンと同じ処理で受ける）
+    case playRecording(RecordingPlayAction)
 }
 
 /// メニューと主ウインドウの仲立ち（`AppEnvironment` が持つ）。主ウインドウが開いたときに録画と予約のモデルを渡し、
@@ -36,6 +38,13 @@ final class MainCommandCenter {
         guard pending == request else { return false }
         pending = nil
         return true
+    }
+
+    /// 録画の再生の頼みを待っていれば受け取って、そのボタンを返す
+    func consumePlayRecording() -> RecordingPlayAction? {
+        guard case .playRecording(let action) = pending else { return nil }
+        pending = nil
+        return action
     }
 }
 

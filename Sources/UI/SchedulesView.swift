@@ -29,7 +29,7 @@ struct SchedulesView: View {
     /// マニュアル予約のモデル（録画先は送る直前に HDD の一覧から決める）
     private func creationModel() -> ScheduleCreationModel {
         ScheduleCreationModel(channels: model.channels, service: scheduleService,
-                              destination: { [deviceInfo] in await RecordDestination.preferred(from: deviceInfo) },
+                              destination: RecordDestination.resolver(for: deviceInfo),
                               targets: targets())
     }
 
@@ -71,7 +71,7 @@ struct SchedulesView: View {
                 }
             }
             if center.consume(.deleteSchedule), let schedule = model.selectedSchedule,
-               ScheduleTiming(schedule, now: Date()) != .recording { pendingDeletion = schedule }
+               ScheduleTiming(schedule, now: Date()).allowsDeletion { pendingDeletion = schedule }
         }
         // 予約のシートを閉じたら（スワイプで閉じたときも）選択を外す（次に同じ予約を押してもシートが出るように）
         .sheet(item: $sheet, onDismiss: { model.selectedID = nil }) { sheet in
@@ -125,21 +125,16 @@ struct SchedulesView: View {
     private func stopAlert<Content: View>(_ content: Content, isPresented: Bool) -> some View {
         content.alert(RecordingStop.confirmTitle, isPresented: Binding(get: { isPresented }, set: { _ in })) {
             Button(RecordingStop.confirmButton, role: .destructive) {
-                guard let schedule = pendingStop, let stopper = environment.recordingStopper else { pendingStop = nil; return }
+                guard let schedule = pendingStop else { return }
                 pendingStop = nil
                 sheet = nil
                 model.selectedID = nil
-                Task {
-                    if let error = await stopper.stop(schedule) {
-                        environment.notices.post(.error(id: "schedules.stop", error, prefix: "録画の停止"))
-                    }
-                    await model.reload()
-                }
+                Task { await environment.stopRecording(.schedule(schedule)) }
             }
             Button("キャンセル", role: .cancel) { pendingStop = nil }
         } message: {
             if let schedule = pendingStop {
-                Text("\(ScheduleText.timeRange(schedule))　\(ScheduleText.title(schedule))\n\(RecordingStop.confirmMessage)")
+                Text(RecordingStop.confirmBody(time: ScheduleText.timeRange(schedule), title: ScheduleText.title(schedule)))
             }
         }
     }
@@ -183,31 +178,6 @@ struct SchedulesView: View {
     private var listStatus: String? {
         guard case .loaded = model.schedules else { return nil }
         return "\(model.sortedSchedules.count) 件"
-    }
-}
-
-/// 予約の一覧の上の帯の余白（録画の画面の帯 `RecordingsFilterBarLayout` と揃えた値だが、別の画面の帯なので独立させる）
-/// 予約の時刻の表記（一覧と詳細で同じものを使う）
-enum ScheduleText {
-    /// 「11月20日(木) 21:00〜21:54」。終わりが別の日なら終わりにも日付を付ける
-    static func timeRange(_ schedule: RecordSchedule) -> String {
-        let start = schedule.start.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute())
-        let sameDay = Calendar.current.isDate(schedule.start, inSameDayAs: schedule.end)
-        let end = sameDay ? schedule.end.formatted(.dateTime.hour().minute())
-                          : schedule.end.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute())
-        return "\(start)〜\(end)"
-    }
-
-    /// 狭い幅の行の「11/20(木) 21:00〜21:54」。終わりが別の日なら終わりにも日付を付ける
-    static func compactTimeRange(_ schedule: RecordSchedule) -> String {
-        let sameDay = Calendar.current.isDate(schedule.start, inSameDayAs: schedule.end)
-        let end = sameDay ? CompactDateText.time(schedule.end) : CompactDateText.dateTime(schedule.end)
-        return "\(CompactDateText.dateTime(schedule.start))〜\(end)"
-    }
-
-    static func title(_ schedule: RecordSchedule) -> String {
-        guard let title = schedule.title, !title.isEmpty else { return "（番組名なし）" }
-        return title
     }
 }
 
@@ -337,6 +307,7 @@ struct ScheduleCreationView: View {
                 }
             }
             DatePicker("開始", selection: $model.start, displayedComponents: [.date, .hourAndMinute])
+                .environment(\.timeZone, ScheduleText.timeZone)
             Stepper(value: $model.durationMinutes, in: 1...ScheduleCreationLimits.maximumMinutes) {
                 LabeledContent("長さ") {
                     // 欄の名前は出さない（macOS のフォームでは欄の名前が「長さ」の右にもう一度、折り返して出た。2026-11-24）
@@ -347,7 +318,7 @@ struct ScheduleCreationView: View {
                     Text("分")
                 }
             }
-            LabeledContent("終了", value: model.end.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute()))
+            LabeledContent("終了", value: ScheduleText.dateTime(model.end))
             qualityPicker
         } header: {
             if !SheetActionLayout.usesNavigationBar { Text(ManualScheduleLabel.title) }
@@ -360,10 +331,10 @@ struct ScheduleCreationView: View {
     /// 番組表からの予約（局・時刻は番組のもの。画質だけ選ぶ）
     private func programSection(_ program: ScheduleProgram) -> some View {
         Section {
-            Text(program.title.isEmpty ? "（番組名なし）" : program.title).scaledFont(.headline)
+            Text(ProgramTitleText.display(program.title)).scaledFont(.headline)
             ScheduleTargetRow(model: model, currentName: nasneName)
             LabeledContent("局", value: program.channel.serviceName)
-            LabeledContent("放送", value: "\(program.start.formatted(.dateTime.month().day().weekday(.abbreviated).hour().minute()))〜\(program.end.formatted(.dateTime.hour().minute()))")
+            LabeledContent("放送", value: ScheduleText.timeRange(start: program.start, end: program.end))
             if let duration = RecordingFormat.duration(program.durationSeconds) { LabeledContent("長さ", value: duration) }
             qualityPicker
             ScheduleRepeatPicker(selection: $model.repeatMode, choices: model.repeatChoices)
@@ -378,11 +349,7 @@ struct ScheduleCreationView: View {
     }
 
     private var qualityPicker: some View {
-        Picker("画質", selection: $model.qualityMode) {
-            Text(QualityMode.label(QualityMode.dr)).tag(QualityMode.dr)
-            Text(QualityMode.label(QualityMode.threeTimes)).tag(QualityMode.threeTimes)
-        }
-        .pickerStyle(.segmented)
+        ScheduleQualityPicker(selection: $model.qualityMode)
     }
 
     private var conflictsShown: Binding<Bool> {
@@ -486,8 +453,8 @@ struct ScheduleEditView: View {
             confirm: editable && !isFinished
                 ? ScheduleSheetConfirm(title: "変更する", disabled: !model.hasChange || model.phase == .sending, action: submit) : nil,
             cancelTitle: editable && !isFinished ? "キャンセル" : "閉じる", cancel: finish,
-            // 録画中の予約は削除を出さず、録画を止めるボタンを出す（録画中の予約に削除〔SOAP〕を送ったときの振る舞いは測っていない）
-            delete: isFinished || timing == .recording ? nil : delete, deleteDisabled: model.phase == .sending || link != .online,
+            // 録画中の予約は削除を出さず、録画を止めるボタンを出す（`ScheduleTiming.allowsDeletion`）
+            delete: isFinished || !timing.allowsDeletion ? nil : delete, deleteDisabled: model.phase == .sending || link != .online,
             status: model.phase == .sending ? "変更しています…" : nil,
             isBusy: model.phase == .sending
         ) {
@@ -511,12 +478,8 @@ struct ScheduleEditView: View {
                     .disabled(link != .online)
                 }
                 if editable {
-                    Picker("画質", selection: $model.qualityMode) {
-                        Text(QualityMode.label(QualityMode.dr)).tag(QualityMode.dr)
-                        Text(QualityMode.label(QualityMode.threeTimes)).tag(QualityMode.threeTimes)
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(model.phase != .editing)
+                    ScheduleQualityPicker(selection: $model.qualityMode)
+                        .disabled(model.phase != .editing)
                 } else {
                     LabeledContent("画質", value: QualityMode.label(model.original.desiredQualityMode))
                 }
@@ -587,6 +550,19 @@ struct ScheduleEditView: View {
 }
 
 /// 繰り返しの選択（公式の torne® mobile と同じ 5 つ。番組表からの予約と、予約の変更のシートで使う）
+/// 予約の画質の選び（DR・3倍。作成と変更のシートで共通）
+struct ScheduleQualityPicker: View {
+    @Binding var selection: Int
+
+    var body: some View {
+        Picker("画質", selection: $selection) {
+            Text(QualityMode.label(QualityMode.dr)).tag(QualityMode.dr)
+            Text(QualityMode.label(QualityMode.threeTimes)).tag(QualityMode.threeTimes)
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
 struct ScheduleRepeatPicker: View {
     @Binding var selection: ScheduleRepeat
     let choices: [ScheduleRepeat]

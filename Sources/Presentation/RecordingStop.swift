@@ -64,6 +64,15 @@ public struct RecordingStopper: Sendable {
     }
 
     /// 番組表の放送中の番組の録画を止める。予約の一覧を読み直し、同じ局で今録画している予約を止める
+    /// 何を止めるかで振り分ける（画面の 3 つの入口は、どれも `AppEnvironment.stopRecording` からこれを呼ぶ）
+    public func stop(_ target: RecordingStopTarget) async -> ErrorPresentation? {
+        switch target {
+        case .schedule(let schedule): await stop(schedule)
+        case .recording(let title): await stop(recordingOf: title)
+        case .program(let event, let channel): await stop(recordingOf: event, on: channel)
+        }
+    }
+
     public func stop(recordingOf event: BroadcastEvent, on channel: Channel) async -> ErrorPresentation? {
         let list: [RecordSchedule]
         do {
@@ -78,6 +87,16 @@ public struct RecordingStopper: Sendable {
     }
 }
 
+/// 止める録画（入口ごとに持っているもの）
+public enum RecordingStopTarget: Sendable {
+    /// 予約の画面：録画中の予約
+    case schedule(RecordSchedule)
+    /// 録画の画面：録画中の録画（当たる予約を探して止める）
+    case recording(RecordedTitle)
+    /// 番組表：放送中の番組と局（当たる予約を探して止める）
+    case program(BroadcastEvent, Channel)
+}
+
 /// 録画を止めるときの決まりと文言（画面と試験で同じものを使う）
 public enum RecordingStop {
     /// 操作の名前（公式の torne® mobile と同じ）
@@ -86,6 +105,14 @@ public enum RecordingStop {
     public static let confirmTitle = "この番組の録画を停止しますか？"
     /// 確かめの本文
     public static let confirmMessage = "ここまで録画した分は、録画として残ります。"
+    /// 確かめの本文の全体（1 行目に時刻と番組名、2 行目に `confirmMessage`。3 つの入口で同じ形）
+    public static func confirmBody(time: String, title: String) -> String {
+        "\(time)　\(title)\n\(confirmMessage)"
+    }
+    /// 停止のボタンの説明（マウスを重ねたとき）
+    public static let buttonHelp = "この番組の録画を停止する（ここまで録画した分は残ります）"
+    /// 止められなかったときの知らせの前置き
+    public static let noticePrefix = "録画の停止"
     /// 確かめの実行のボタン
     public static let confirmButton = "停止"
     /// 操作の絵（SF Symbols）
@@ -94,17 +121,16 @@ public enum RecordingStop {
     /// 録画中の録画に当たる予約：同じ局で、今が予約の時間の中にあるもの。ちょうど 1 つのときだけ返す（取り違えて別の予約を消さないため）
     public static func schedule(recording title: RecordedTitle, in schedules: [RecordSchedule], now: Date) -> RecordSchedule? {
         guard title.isRecording, let channel = title.channel else { return nil }
-        let matches = schedules.filter { $0.channel == channel && ScheduleTiming($0, now: now) == .recording }
+        let matches = schedules.filter { $0.channel.isSameService(as: channel) && ScheduleTiming($0, now: now) == .recording }
         return matches.count == 1 ? matches[0] : nil
     }
 
     /// 番組表の番組に当たる録画中の予約：番組が今放送中で、同じ局（放送の種類と serviceID）で今が予約の時間の中にあるもの。
     /// ちょうど 1 つのときだけ返す。放送中でない番組には停止を出さない（公式の torne® mobile も、録画中の番組にだけ出す）
     public static func schedule(recording event: BroadcastEvent, on channel: Channel, in schedules: [RecordSchedule], now: Date) -> RecordSchedule? {
-        guard let start = event.start, let end = event.end, start <= now, now < end else { return nil }
+        guard event.isOnAir(at: now) else { return nil }
         let matches = schedules.filter {
-            $0.channel.broadcastingType == channel.broadcastingType && $0.channel.serviceID == channel.serviceID
-                && ScheduleTiming($0, now: now) == .recording
+            $0.channel.isSameService(as: channel) && ScheduleTiming($0, now: now) == .recording
         }
         return matches.count == 1 ? matches[0] : nil
     }

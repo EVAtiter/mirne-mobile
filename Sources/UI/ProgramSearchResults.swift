@@ -12,7 +12,7 @@ enum ProgramSearchLayout {
     static let headerVerticalPadding: CGFloat = 6
     /// 行の中の 2 段（日時と局・番組名）の間
     static let rowSpacing: CGFloat = 2
-    /// 行の中の局のロゴの高さ（番組表の局名の横のロゴと同じ。倍率は掛けない）
+    /// 行の中の局のロゴの高さ（番組表の局名の横のロゴ〔18 × 文字の倍率〕より小さく、倍率は掛けない）
     static let logoHeight: CGFloat = 14
 }
 
@@ -36,8 +36,7 @@ struct ProgramSearchResults: View {
 
     var body: some View {
         // 終わった番組を外すので、分の境目で選び直す
-        let minute = (Date().timeIntervalSinceReferenceDate / 60).rounded(.down) * 60
-        TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: minute), by: 60)) { context in
+        TimelineView(.periodic(from: MinuteBoundary.floor(Date()), by: 60)) { context in
             content(now: context.date)
         }
     }
@@ -94,7 +93,7 @@ private struct ProgramSearchRow: View {
     let logo: Image?
 
     private var onAir: Bool {
-        (result.event.start ?? .distantFuture) <= now && now < (result.event.end ?? .distantPast)
+        result.event.isOnAir(at: now)
     }
 
     var body: some View {
@@ -110,9 +109,7 @@ private struct ProgramSearchRow: View {
                 }
                 Spacer(minLength: 0)
                 if let logo {
-                    logo.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .frame(height: ProgramSearchLayout.logoHeight)
-                        .accessibilityHidden(true)
+                    ChannelLogoImage(image: logo).frame(height: ProgramSearchLayout.logoHeight)
                 }
                 Text(result.channel.serviceName)
                     .scaledFont(.callout)
@@ -121,10 +118,7 @@ private struct ProgramSearchRow: View {
             }
             HStack(spacing: GuideScheduleMark.spacing) {
                 if let mark {
-                    Image(systemName: mark == .whole ? GuideScheduleMark.symbol : GuideScheduleMark.partSymbol)
-                        .scaledFont(.caption)
-                        .foregroundStyle(.red)
-                        .accessibilityLabel(mark == .whole ? "予約済み" : "一部を予約済み")
+                    ScheduleMarkIcon(mark: mark, style: .caption)
                 }
                 Text(result.event.title)
                     .scaledFont(.body, weight: .semibold)

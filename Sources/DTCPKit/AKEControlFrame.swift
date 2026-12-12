@@ -97,3 +97,10 @@ struct AKEControlFrame: Sendable, Equatable {
         return (frame, frameLength)
     }
 }
+
+extension AKEControlFrame {
+    /// 相手がこの段を受け付けた応答か（応答で、同じコマンドで、状態が 0。AKE の各段と SRM の更新で共通）
+    func isAccepted(command: UInt8) -> Bool {
+        isResponse && self.command == command && status == 0
+    }
+}

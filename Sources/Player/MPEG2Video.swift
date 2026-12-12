@@ -36,12 +36,22 @@ public struct MPEG2Sequence: Sendable, Equatable {
     /// 表示のアスペクト比（幅 ÷ 高さ）。1440×1080 も 16:9 で表示する
     public var displayAspectRatio: Double {
         switch aspectRatioCode {
-        case 2: 4.0 / 3.0
-        case 3: 16.0 / 9.0
-        case 4: 2.21
+        case MPEG2AspectRatio.fourByThree: 4.0 / 3.0
+        case MPEG2AspectRatio.sixteenByNine: 16.0 / 9.0
+        case MPEG2AspectRatio.wide221: 2.21
         default: Double(width) / Double(height)
         }
     }
+}
+
+/// MPEG-2 の aspect_ratio_information の符号（MPEG-2 のシーケンスヘッダと、H.264 の SPS を写すときで共通）
+enum MPEG2AspectRatio {
+    /// 画素が正方形（表示の比は幅 ÷ 高さ）
+    static let square: UInt8 = 1
+    static let fourByThree: UInt8 = 2
+    static let sixteenByNine: UInt8 = 3
+    /// 2.21:1
+    static let wide221: UInt8 = 4
 }
 
 /// ピクチャヘッダ（＋ピクチャ符号化拡張）から読んだもの。
@@ -100,7 +110,10 @@ struct MPEG2PictureCensus: Sendable {
 ///
 /// 地上デジタル放送の映像の PES は 1 ピクチャずつ（ARIB の運用）なので、最初のピクチャだけを見る。
 enum MPEG2Parser {
-    static func scan(_ data: Data) -> (sequence: MPEG2Sequence?, picture: MPEG2PictureInfo?, pictureCount: Int) {
+    /// 読んだもの（シーケンスヘッダ・最初のピクチャ・ピクチャの数）
+    typealias Scanned = (sequence: MPEG2Sequence?, picture: MPEG2PictureInfo?, pictureCount: Int)
+
+    static func scan(_ data: Data) -> Scanned {
         var sequence: MPEG2Sequence?
         var picture: MPEG2PictureInfo?
         var pictures = 0
@@ -214,31 +227,24 @@ public struct DecodedFrame: @unchecked Sendable {
 public final class MPEG2VideoDecoder: @unchecked Sendable {
     public typealias FrameHandler = @Sendable (DecodedFrame) -> Void
 
-    /// 欲しい画素形式: 4:2:0・2 平面・ビデオレンジ（Metal でそのまま読める）
-    static let pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-
     private let onFrame: FrameHandler
     private var session: VTDecompressionSession?
     private var formatDescription: CMVideoFormatDescription?
-    private var sequence: MPEG2Sequence?
-    private var gate = MPEG2PictureGate()
+    /// 回すピクチャを決めるまでの前半（FFmpeg 版と共通）
+    private var intake = MPEG2PictureIntake()
     private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
-    /// ピクチャの形の数（診断用。`takePictureSummary` で出して数え直す）
-    private let censusLock = NSLock()
-    private var census = MPEG2PictureCensus()
 
-    /// 復号に出したフレームのメタデータ。VideoToolbox には番号だけを渡し、コールバックで引き当てる
-    /// （同期的に失敗したときにコールバックが呼ばれるかどうかに依存しないため）
-    private let pendingLock = NSLock()
-    private var pending: [Int: PendingFrame] = [:]
-    private var nextToken = 1
+    /// 復号に出したフレームのメタデータ（`PendingFrameTable`）
+    private let pending = PendingFrameTable()
+    private let errors = DecodeErrorCounter()
 
     /// 捨てたピクチャの数（理由ごと）
-    public var skippedBeforeIntra: Int { gate.skippedBeforeIntra }
-    public var skippedLeadingB: Int { gate.skippedLeadingB }
+    public var skippedBeforeIntra: Int { intake.gate.skippedBeforeIntra }
+    public var skippedLeadingB: Int { intake.gate.skippedLeadingB }
     /// 欠けたまま復号に回したピクチャ
-    public var damagedPictures: Int { gate.damagedPictures }
-    public private(set) var decodeErrors = 0
+    public var damagedPictures: Int { intake.gate.damagedPictures }
+    /// 復号の失敗の数（コールバックのスレッドからも数えるので鍵の下で。2026-12-12 に直した）
+    public var decodeErrors: Int { errors.value }
 
     public init(onFrame: @escaping FrameHandler) {
         self.onFrame = onFrame
@@ -257,24 +263,17 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
         if scanned.pictureCount > 1 {
             logger.debug("1 つの PES に \(scanned.pictureCount, privacy: .public) ピクチャ")
         }
-        if let newSequence = scanned.sequence, newSequence != sequence {
+        if let newSequence = intake.changedSequence(in: scanned) {
             logger.info("シーケンスが変わった: \(newSequence.width, privacy: .public)×\(newSequence.height, privacy: .public)")
             rebuildSession(for: newSequence)
         }
-        if let picture = scanned.picture {
-            censusLock.withLock { census.count(picture, pictureCount: scanned.pictureCount) }
-        }
-        guard let picture = scanned.picture, let sequence else { return }
-        guard gate.admit(picture, hasSequenceHeader: scanned.sequence != nil, damaged: damaged) else { return }
+        guard let (picture, sequence) = intake.admit(scanned, damaged: damaged) else { return }
         submit(payload, pts: pts, dts: dts, sequence: sequence, picture: picture)
     }
 
     /// これまでに数えたピクチャの形を 1 行にして、数え直す（何も数えていなければ nil）
     public func takePictureSummary() -> String? {
-        censusLock.withLock {
-            defer { census = MPEG2PictureCensus() }
-            return census.summary(decodeErrors: decodeErrors)
-        }
+        intake.takeSummary(decodeErrors: decodeErrors)
     }
 
     /// 選局し直したときなど、復号途中のものを捨てて最初の I から始め直す
@@ -282,7 +281,7 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
         if let session {
             VTDecompressionSessionWaitForAsynchronousFrames(session)
         }
-        gate.restart()
+        intake.restart()
     }
 
     /// 送ったものの復号が終わるまで待つ
@@ -298,8 +297,7 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
             VTDecompressionSessionInvalidate(session)
         }
         session = nil
-        sequence = newSequence
-        gate.restart()
+        intake.begin(newSequence)
 
         var description: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_MPEG2Video,
@@ -308,17 +306,11 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
         guard let description else { return }
         formatDescription = description
 
-        let attributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: Self.pixelFormat,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-        ]
         var callback = VTDecompressionOutputCallbackRecord(
             decompressionOutputCallback: { decoderReference, frameReference, status, _, imageBuffer, _, _ in
                 guard let decoderReference else { return }
                 let decoder = Unmanaged<MPEG2VideoDecoder>.fromOpaque(decoderReference).takeUnretainedValue()
-                let token = Int(bitPattern: frameReference)
-                guard let pending = decoder.takePending(token) else { return }
+                guard let pending = decoder.pending.take(Int(bitPattern: frameReference)) else { return }
                 guard status == noErr, let imageBuffer else {
                     decoder.recordError(status)
                     return
@@ -331,7 +323,7 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
         var created: VTDecompressionSession?
         let status = VTDecompressionSessionCreate(allocator: nil, formatDescription: description,
                                                   decoderSpecification: nil,
-                                                  imageBufferAttributes: attributes as CFDictionary,
+                                                  imageBufferAttributes: VideoToolboxSample.imageBufferAttributes,
                                                   outputCallback: &callback, decompressionSessionOut: &created)
         if status != noErr {
             logger.error("VTDecompressionSessionCreate が失敗した: \(status, privacy: .public)")
@@ -340,43 +332,13 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
     }
 
     private func submit(_ payload: Data, pts: Int64, dts: Int64?, sequence: MPEG2Sequence, picture: MPEG2PictureInfo) {
-        guard let session, let formatDescription else { return }
-        var block: CMBlockBuffer?
-        let length = payload.count
-        CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length, blockAllocator: nil,
-                                           customBlockSource: nil, offsetToData: 0, dataLength: length,
-                                           flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-        guard let block else { return }
-        _ = payload.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: length) }
-
-        var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: CMTime(value: pts, timescale: 90_000),
-                                        decodeTimeStamp: dts.map { CMTime(value: $0, timescale: 90_000) } ?? .invalid)
-        var size = length
-        var sample: CMSampleBuffer?
-        CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: formatDescription,
-                                  sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                                  sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
-        guard let sample else { return }
-
-        pendingLock.lock()
-        let token = nextToken
-        nextToken += 1
-        pending[token] = PendingFrame(pts: pts, sequence: sequence, picture: picture)
-        pendingLock.unlock()
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
-                                                       flags: [._EnableAsynchronousDecompression],
-                                                       frameRefcon: UnsafeMutableRawPointer(bitPattern: token),
-                                                       infoFlagsOut: nil)
-        if status != noErr, takePending(token) != nil {
+        guard let session, let formatDescription,
+              let sample = VideoToolboxSample.make(payload, pts: pts, dts: dts, format: formatDescription) else { return }
+        let token = pending.register(PendingFrame(pts: pts, sequence: sequence, picture: picture))
+        let status = VideoToolboxSample.decode(sample, session: session, token: token)
+        if status != noErr, pending.take(token) != nil {
             recordError(status)
         }
-    }
-
-    fileprivate func takePending(_ token: Int) -> PendingFrame? {
-        pendingLock.lock()
-        defer { pendingLock.unlock() }
-        return pending.removeValue(forKey: token)
     }
 
     fileprivate func deliver(_ frame: DecodedFrame) {
@@ -384,16 +346,9 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
     }
 
     fileprivate func recordError(_ status: OSStatus) {
-        decodeErrors += 1
+        errors.increment()
         logger.debug("復号に失敗した: \(status, privacy: .public)")
     }
-}
-
-/// 復号に出したフレームのメタデータ
-private struct PendingFrame {
-    let pts: Int64
-    let sequence: MPEG2Sequence
-    let picture: MPEG2PictureInfo
 }
 
 /// 33 ビットの PTS・PCR の巻き戻り（約 26.5 時間ごと）を解いて、単調な値にする。

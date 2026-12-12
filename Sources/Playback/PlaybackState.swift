@@ -41,6 +41,20 @@ public enum PlaybackState: Sendable, Equatable {
         if case .starting = self { return true }
         return false
     }
+
+    // 状態の組（2026-12-12 に、各所の式をこれらにまとめた）
+
+    /// 進んでいる（再生している・データを待っている。止めていない）
+    public var isAdvancing: Bool { self == .playing || self == .waiting }
+
+    /// 受信して再生している最中（進んでいる・止めている。始めている途中・最後まで・失敗は含まない）。張り直せるのはこのとき
+    public var isInProgress: Bool { isAdvancing || self == .paused }
+
+    /// 進んでいるか、始めている途中（止めていない）
+    public var isAdvancingOrStarting: Bool { isAdvancing || isStarting }
+
+    /// 再生が続いている（始めている・再生している・止めている・待っている。止めた・最後まで・失敗は含まない）
+    public var isActive: Bool { isInProgress || isStarting }
 }
 
 /// 再生しているものの種類（画質の切り替えはこれで張り直し方を変える）

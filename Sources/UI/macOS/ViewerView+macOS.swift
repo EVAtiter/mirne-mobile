@@ -13,7 +13,6 @@ struct ViewerView: View {
     /// 左上の窓のボタン（閉じる）の真ん中の、窓の上端からの高さ（右上の全画面のボタンをこの高さに揃える）
     @State private var windowButtonCenterY: CGFloat?
     @FocusState private var focused: Bool
-    private let logger = Logger(subsystem: AppLog.subsystem, category: "ui")
 
     var body: some View {
         let playback = environment.playback
@@ -58,20 +57,10 @@ struct ViewerView: View {
                     toggleFullScreen()
                     return .handled
                 }
-                let result = ViewerBehavior.handle(press, environment: environment, window: windowActions)
-                if result == .handled { overlay.show() }
-                return result
+                return ViewerBehavior.handleKey(press, environment: environment, window: windowActions, overlay: overlay)
             }
-            .onAppear {
-                focused = true
-                overlay.show()
-            }
-            .onDisappear {
-                overlay.cancel()
-                environment.displaySleep.update(ViewerWindowID.main, blocking: false)
-                environment.endViewing()
-            }
-            .task { await ViewerBehavior.watchDisplaySleep(environment) { window?.isMiniaturized == true } }
+            .viewerLifecycle(environment: environment, overlay: overlay, focused: $focused,
+                             isHidden: { window?.isMiniaturized == true })
     }
 
     /// 窓の左上のボタン（閉じるなど）を出すか：録画・ライブは操作部と一緒に出し入れし、メディアはいつも出す
@@ -134,12 +123,9 @@ struct ViewerView: View {
         }
     }
 
-    /// 全画面の切り替え（受け取った窓、無ければ前面の窓）
+    /// 全画面の切り替え（窓の受け持ちの 1 つの関数に、受け取った窓を渡す）
     private func toggleFullScreen() {
-        guard let target = window ?? NSApp.keyWindow else { return }
-        Self.allowFullScreen(target)
-        logger.info("全画面を頼んだ: collectionBehavior \(target.collectionBehavior.rawValue, privacy: .public)")
-        target.toggleFullScreen(nil)
+        environment.viewerWindow.toggleFullScreen(window)
     }
 
     /// SwiftUI の Window の場面は、窓を「補助の窓」（collectionBehavior に auxiliary と fullScreenAuxiliary）にして

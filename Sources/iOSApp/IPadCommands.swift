@@ -12,60 +12,28 @@ struct IPadCommands: Commands {
     var body: some Commands {
         // 設定…（主画面のシート）
         CommandGroup(replacing: .appSettings) {
-            IPadCommandButton(environment: environment, title: "設定…", request: .settings, section: nil)
+            MainCommandMenuButton(environment: environment, title: "設定…", request: .settings, section: nil)
                 .keyboardShortcut(",", modifiers: .command)
         }
         // ファイル：ライブで見る・マニュアル予約
         CommandGroup(replacing: .newItem) {
-            IPadCommandButton(environment: environment, title: "ライブで見る", request: .watchLive, section: nil)
+            MainCommandMenuButton(environment: environment, title: "ライブで見る", request: .watchLive, section: nil)
                 .keyboardShortcut("l", modifiers: .command)
-                .disabled(environment.live == nil)
+                .disabled(!environment.canWatchLive)
             if ManualScheduleLabel.isOffered {
-                IPadCommandButton(environment: environment, title: ManualScheduleLabel.title + "…", request: .newSchedule, section: .schedules)
+                MainCommandMenuButton(environment: environment, title: ManualScheduleLabel.title + "…", request: .newSchedule, section: .schedules)
                     .keyboardShortcut("n", modifiers: .command)
             }
         }
         // 編集：検索（録画の検索欄へ移る）
         CommandGroup(after: .textEditing) {
-            IPadCommandButton(environment: environment, title: "検索", request: .searchRecordings, section: .recordings)
+            MainCommandMenuButton(environment: environment, title: "検索", request: .searchRecordings, section: .recordings)
                 .keyboardShortcut("f", modifiers: .command)
         }
         // 表示：画面の切り替え
         CommandGroup(before: .toolbar) {
-            IPadSectionItems(environment: environment)
+            MainSectionMenuItems(environment: environment)
+            Divider()
         }
-    }
-}
-
-/// 主画面へ頼む項目（要るなら画面を切り替えてから頼む）
-private struct IPadCommandButton: View {
-    let environment: AppEnvironment
-    let title: String
-    let request: MainRequest
-    /// 切り替える画面（nil なら切り替えない）
-    let section: MainSection?
-    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
-
-    var body: some View {
-        Button(title) {
-            if let section { selection = section }
-            environment.mainCommands.request(request)
-        }
-        .disabled(environment.services == nil)
-    }
-}
-
-/// 画面の切り替え（中央の切り替えと同じ。⌘1〜4）
-private struct IPadSectionItems: View {
-    let environment: AppEnvironment
-    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
-
-    var body: some View {
-        ForEach(Array(MainSection.allCases.enumerated()), id: \.element) { index, section in
-            Button(section.title) { selection = section }
-                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                .disabled(environment.services == nil)
-        }
-        Divider()
     }
 }

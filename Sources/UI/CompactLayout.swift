@@ -37,21 +37,3 @@ private struct CompactListTopMargin: ViewModifier {
         }
     }
 }
-
-/// 狭い幅の行に出す短い日時の書式
-enum CompactDateText {
-    private static let format = Date.FormatStyle(locale: Locale(identifier: "ja_JP"), calendar: Calendar(identifier: .gregorian))
-        .month(.defaultDigits).day(.defaultDigits).weekday(.abbreviated).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-    private static let timeFormat = Date.FormatStyle(locale: Locale(identifier: "ja_JP"), calendar: Calendar(identifier: .gregorian))
-        .hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-
-    /// 「11/22(土) 23:30」
-    static func dateTime(_ date: Date) -> String {
-        date.formatted(format)
-    }
-
-    /// 「23:30」
-    static func time(_ date: Date) -> String {
-        date.formatted(timeFormat)
-    }
-}

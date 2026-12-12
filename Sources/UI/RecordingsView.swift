@@ -50,12 +50,13 @@ struct RecordingsView: View {
         }
         // 検索・視聴の状態・まとめる・並べ替えは上の帯（ツールバーから一覧の上へ、のちに画面の上の帯へ移した）
         .task { if model.titles == .idle { await model.reload() } }
-        // メニュー：録画を削除…（⌘⌫。選んだ録画で確かめを出す）
+        // メニュー：録画を削除…（⌘⌫。選んだ録画で確かめを出す）・再生（⌘O など。カードの再生のボタンと同じ処理）
         .onChange(of: environment.mainCommands.pending, initial: true) {
             let center = environment.mainCommands
             if center.consume(.deleteRecording), let title = model.selectedTitle, model.deletionBlocker(title) == nil {
                 pendingDeletion = title
             }
+            if let action = center.consumePlayRecording(), let title = model.selectedTitle { play(title, action) }
         }
     }
 
@@ -86,7 +87,7 @@ struct RecordingsView: View {
             Button("キャンセル", role: .cancel) { pendingDeletion = nil }
         } message: {
             if let title = pendingDeletion {
-                Text((title.displayStart.map { $0.formatted(date: .abbreviated, time: .shortened) + "　" } ?? "")
+                Text((title.displayStart.map { NasneDateText.dateTime($0) + "　" } ?? "")
                      + title.title + "\nnasne から録画が消えます。取り消せません。")
             }
         }
@@ -96,20 +97,15 @@ struct RecordingsView: View {
     private func stopAlert<Content: View>(_ content: Content, isPresented: Bool) -> some View {
         content.alert(RecordingStop.confirmTitle, isPresented: Binding(get: { isPresented }, set: { _ in })) {
             Button(RecordingStop.confirmButton, role: .destructive) {
-                guard let title = pendingStop, let stopper = environment.recordingStopper else { pendingStop = nil; return }
+                guard let title = pendingStop else { return }
                 pendingStop = nil
-                Task {
-                    if let error = await stopper.stop(recordingOf: title) {
-                        environment.notices.post(.error(id: "recordings.stop", error, prefix: "録画の停止"))
-                    }
-                    await model.reload()
-                }
+                Task { await environment.stopRecording(.recording(title)) }
             }
             Button("キャンセル", role: .cancel) { pendingStop = nil }
         } message: {
             if let title = pendingStop {
-                Text((title.displayStart.map { $0.formatted(date: .abbreviated, time: .shortened) + "　" } ?? "")
-                     + title.title + "\n" + RecordingStop.confirmMessage)
+                Text(RecordingStop.confirmBody(time: title.displayStart.map(NasneDateText.dateTime) ?? "",
+                                               title: title.title))
             }
         }
     }
@@ -203,9 +199,7 @@ struct RecordingsView: View {
 
     /// 選んだ録画の再生のボタンか、押せない理由（行のダブルクリック・Return の再生にも使う）
     private func panel(for title: RecordedTitle?) -> RecordingPlayPanel {
-        RecordingPlayPanel.make(title: title, state: title.map { model.viewingState(of: $0) } ?? .unwatched,
-                                canPlay: model.canPlay, isStarting: environment.playback.state.isStarting,
-                                isRefreshing: model.isRefreshing, isOffline: model.isOffline)
+        model.playPanel(for: title, isStarting: environment.playback.state.isStarting)
     }
 
     /// カードに出す再生のボタンと、押せないときの理由。押せないとき（一覧の取り直しの途中・再生を始めている途中など）も
@@ -513,12 +507,12 @@ struct TitleRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 if title.isRecording { Badge(text: "録画中", tint: .red) }
-                Text(title.title.isEmpty ? "（番組名なし）" : title.title).lineLimit(1)
+                Text(ProgramTitleText.display(title.title)).lineLimit(1)
             }
             HStack(spacing: 8) {
                 // 狭い幅では日時を短い形にし、局名は行の頭のロゴで分かるので省く（ロゴの無い局だけ出す。2026-11-23）
                 if let start = title.displayStart {
-                    Text(compact ? CompactDateText.dateTime(start) : start.formatted(date: .abbreviated, time: .shortened))
+                    Text(compact ? NasneDateText.compactDateTime(start) : NasneDateText.dateTime(start))
                 }
                 if let duration = RecordingFormat.duration(title.durationSeconds) { Text(duration) }
                 if let channel = title.channelName, !(compact && showsLogo) { Text(channel).lineLimit(1) }
@@ -543,7 +537,8 @@ struct TitleRow: View {
                 }
             } else if let position = state.resumeSeconds {
                 HStack(spacing: 6) {
-                    ProgressView(value: min(position, Double(title.durationSeconds ?? 0)), total: Double(max(title.durationSeconds ?? 1, 1)))
+                    let bar = RecordingPlaybackProgress.values(position: position, duration: title.durationSeconds.map(Double.init))
+                    ProgressView(value: bar?.value ?? 0, total: bar?.total ?? 1)
                         .progressViewStyle(.linear).controlSize(.mini)
                         .frame(maxWidth: ViewingMark.progressWidth)
                     if let remaining = RecordingFormat.remainingSeconds(state, duration: title.durationSeconds),
@@ -676,7 +671,7 @@ struct GroupRow: View {
                 }
                 HStack(spacing: 8) {
                     Text("\(group.titles.count) 件")
-                    if let latest = group.latestStart { Text("最新 " + latest.formatted(date: .abbreviated, time: .shortened)) }
+                    if let latest = group.latestStart { Text("最新 " + NasneDateText.dateTime(latest)) }
                 }
                 .scaledFont(.caption).foregroundStyle(.secondary)
             }
@@ -789,7 +784,7 @@ struct TitleCard: View {
     @AppStorage(RecordingsSettingsKey.detailLongExpanded) private var longExpanded = true
 
     var body: some View {
-        SelectionCardContent(title: title.title.isEmpty ? "（番組名なし）" : title.title, close: close) {
+        SelectionCardContent(title: ProgramTitleText.display(title.title), close: close) {
             if let description = title.description, !description.isEmpty {
                 Text(description).scaledFont(.callout).textSelection(.enabled)
             }
@@ -801,7 +796,7 @@ struct TitleCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if let channel = title.channelName { SelectionCardField("局", value: channel) }
                         if let start = title.displayStart {
-                            SelectionCardField("日時", value: start.formatted(date: .abbreviated, time: .shortened))
+                            SelectionCardField("日時", value: NasneDateText.dateTime(start))
                         }
                         if let duration = RecordingFormat.duration(title.durationSeconds) { SelectionCardField("長さ", value: duration) }
                         if !title.genres.isEmpty { SelectionCardField("ジャンル", value: title.genres.joined(separator: "・")) }
@@ -927,7 +922,7 @@ struct TitleCard: View {
             .accessibilityLabel(RecordingStop.actionTitle)
             .buttonStyle(.bordered)
             .lineLimit(1).fixedSize()
-            .help("この番組の録画を停止する（ここまで録画した分は残ります）")
+            .help(RecordingStop.buttonHelp)
         } else {
             deleteButton
         }

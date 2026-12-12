@@ -54,6 +54,24 @@ struct InfoModelTests {
         #expect(model.recNg.value == loaded)   // 読めなかったので残す
     }
 
+    @Test("状態の区画は、見回りが読んだ集約ステータスを使い、nasne に別に頼まない（見回りが無ければ自分で読む）")
+    func statusUsesMonitorReading() async throws {
+        let http = fixtureHTTP()
+        let services = try services(http)
+        func count() -> Int { http.sentRequests.filter { $0.url?.path == "/status/liveStreamStatusListGet" }.count }
+        let monitor = LiveStatusMonitor(deviceInfo: services.deviceInfo, initialLink: .online)
+        await monitor.poll()
+        #expect(monitor.latestStatus != nil)
+        let model = InfoModel(services: services, liveStatus: monitor)
+        await model.reload()
+        #expect(model.status.value != nil)
+        #expect(count() == 1)   // 見回りの 1 回だけ
+        let alone = InfoModel(services: services)
+        await alone.reload()
+        #expect(alone.status.value != nil)
+        #expect(count() == 2)
+    }
+
     @Test("4 つの区画を読み込む（版は公式の表記・地域は表に無ければ数のまま・録画中は recordingFlag から）")
     func loadsAllSections() async throws {
         let model = InfoModel(services: try services(fixtureHTTP()))

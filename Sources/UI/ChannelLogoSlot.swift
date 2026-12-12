@@ -37,6 +37,16 @@ enum ChannelLogoLayout {
     }
 }
 
+/// 局のロゴの描き方（縦横比を保って枠に収める・読み上げない。一覧の行・番組表の局名・番組の検索で共通）
+struct ChannelLogoImage: View {
+    let image: Image
+
+    var body: some View {
+        image.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            .accessibilityHidden(true)
+    }
+}
+
 /// 行の頭のロゴの枠
 struct ChannelLogoSlot: View {
     /// 出す局（局が決まらない行は nil で、枠だけ空ける）
@@ -48,8 +58,7 @@ struct ChannelLogoSlot: View {
         let height = ChannelLogoLayout.height(textScale: textScale)
         Group {
             if let key, let image = images?.images[key] {
-                image.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                    .accessibilityHidden(true)
+                ChannelLogoImage(image: image)
             } else {
                 Color.clear
             }

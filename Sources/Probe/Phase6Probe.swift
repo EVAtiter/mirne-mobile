@@ -30,9 +30,10 @@ enum Phase6Command {
         if flag("--object-ids") {
             // Browse の item の id が「全録画の入れ物/pvr?id=<一覧の ID>」の形かを数える（一覧の ID から 1 件だけの DIDL を頼めるか）
             let didl = try await catalog.browse(profile.dlna.allRecordingsContainer)
-            let prefix = profile.dlna.allRecordingsContainer + "/pvr?id="
+            let prefix = profile.dlna.recordingItemPrefix
             let exact = didl.filter { item in item.titleID.map { item.id == prefix + $0 } ?? false }.count
-            say("Browse の item \(didl.count) 件・「入れ物/pvr?id=<一覧の ID>」とちょうど同じ \(exact) 件・違う \(didl.count - exact) 件")
+            say("Browse の item \(didl.count) 件・「入れ物\(profile.dlna.recordingItemSeparator)<一覧の ID>」とちょうど同じ \(exact) 件・"
+                + "違う \(didl.count - exact) 件")
             return
         }
 
@@ -99,7 +100,7 @@ enum Phase6Command {
                 let response = try await soap.call(
                     controlURL: device.controlURL(for: profile.soap.contentDirectory),
                     serviceType: profile.soap.contentDirectory.serviceType, action: profile.soap.browse.name,
-                    arguments: [(names.objectID, listed.id), (names.browseFlag, ExtrasEndpoints.browseMetadataFlag),
+                    arguments: [(names.objectID, listed.id), (names.browseFlag, names.browseMetadata),
                                 (names.filter, names.allProperties), (names.startingIndex, "0"),
                                 (names.requestedCount, "0"), (names.sortCriteria, "")])
                 guard let result = response.result else { say("結果なし（\(elapsed(started))）"); continue }
@@ -194,7 +195,7 @@ enum Phase6Command {
         for title in targets {
             let started = Date()
             do {
-                let response = try await soap.call(controlURL: pvr, serviceType: pvrType, action: ExtrasEndpoints.getTitleInfoAction,
+                let response = try await soap.call(controlURL: pvr, serviceType: pvrType, action: profile.soap.getTitleInfo.name,
                                                    arguments: [(profile.soap.arguments.titleID, title.id)])
                 times.append(Date().timeIntervalSince(started) * 1000)
                 guard let result = response.result, let root = try? XMLTree.parse(Data(result.utf8), source: "soap:X_GetTitleInfo") else {

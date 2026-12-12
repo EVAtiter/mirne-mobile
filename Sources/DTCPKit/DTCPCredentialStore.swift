@@ -67,42 +67,23 @@ final class DTCPKeychainCredentialStore: DTCPCredentialStore {
         self.authorityKeys = authorityKeys
     }
 
-    private static func baseQuery(account: String) -> [CFString: Any] {
-        [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account,
-            kSecUseDataProtectionKeychain: false,
-            kSecAttrSynchronizable: false,
-        ]
-    }
+    /// 読み書きは登録した nasne の秘密と同じ部品（`KeychainGenericPassword`）
+    private static let keychain = KeychainGenericPassword(service: service)
 
-    private static func failure(_ status: OSStatus, _ action: String) -> DTCPError {
-        .validation("dtcp:store", "Keychain \(action) failed (OSStatus \(status))")
+    private static func failure(_ error: KeychainGenericPassword.Failure) -> DTCPError {
+        .validation("dtcp:store", "Keychain \(error.operation) failed (OSStatus \(error.status))")
     }
 
     private static func read(account: String) throws -> [UInt8]? {
-        var query = baseQuery(account: account)
-        query[kSecReturnData] = true
-        query[kSecMatchLimit] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw failure(status, "read") }
-        return Array(data)
+        do { return try keychain.read(account: account).map(Array.init) } catch { throw failure(error) }
     }
 
     private static func write(account: String, bytes: [UInt8]) throws {
-        var query = baseQuery(account: account)
-        query[kSecValueData] = Data(bytes)
-        query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else { throw failure(status, "write") }
+        do { try keychain.add(Data(bytes), account: account) } catch { throw failure(error) }
     }
 
     private static func remove(account: String) throws {
-        let status = SecItemDelete(baseQuery(account: account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw failure(status, "delete") }
+        do { try keychain.delete(account: account) } catch { throw failure(error) }
     }
 
     func load() throws -> DTCPCredentials? {

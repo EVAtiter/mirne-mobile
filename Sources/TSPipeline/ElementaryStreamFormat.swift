@@ -22,8 +22,6 @@ public enum ElementaryStreamFormat {
     static let mpeg2SequenceHeaderCode: UInt8 = 0xB3
     /// H.264 の SPS の NAL の種類
     static let h264SPSType: UInt8 = 7
-    /// ADTS の sampling_frequency_index の表
-    static let adtsSampleRates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
 
     /// PES の本体から MPEG-2 のシーケンスヘッダを探し、大きさを返す
     public static func mpeg2SequenceSize(_ payload: Data) -> VideoSize? {
@@ -233,32 +231,45 @@ public enum ElementaryStreamFormat {
 
     /// PES の本体の頭の ADTS ヘッダを読む
     public static func adts(_ payload: Data) -> AACFormat? {
+        // 読み方は再生の `ADTSHeader` と同じ（形式だけを見るので、フレームの長さは確かめない）
         let bytes = [UInt8](payload.prefix(8))
-        guard bytes.count >= 4, bytes[0] == 0xFF, bytes[1] & 0xF0 == 0xF0 else { return nil }
-        let index = Int(bytes[2] >> 2) & 0x0F
-        return AACFormat(objectType: Int(bytes[2] >> 6) + 1,
-                         sampleRate: index < adtsSampleRates.count ? adtsSampleRates[index] : nil,
-                         channelConfiguration: Int(bytes[2] & 0x01) << 2 | Int(bytes[3] >> 6))
+        guard bytes.count >= 4, ADTSHeader.hasSyncWord(bytes[0], bytes[1]) else { return nil }
+        let format = ADTSHeader.format(bytes[2], bytes[3])
+        let rates = ADTSHeader.sampleRates
+        return AACFormat(objectType: format.objectType,
+                         sampleRate: format.sampleRateIndex < rates.count ? rates[format.sampleRateIndex] : nil,
+                         channelConfiguration: format.channelConfiguration)
     }
 }
 
-/// ビット単位の読み手（指数ゴロム符号つき）
+/// ビット単位の読み手（指数ゴロム符号つき）。H.264 の SPS・スライスヘッダと、AAC の PCE で共通（2026-12-12 にまとめた）
 struct BitReader {
     private let bytes: [UInt8]
     private var position = 0
 
     init(_ bytes: [UInt8]) { self.bytes = bytes }
 
+    /// 読み過ぎた（`skip` で終わりを越えた）か
+    var isExhausted: Bool { position > bytes.count * 8 }
+
+    /// `count` ビットを読む。足りなければ nil で、読む位置は終わりまで進める
+    /// （読めなかった後に続けて読んでも、途中の位置から読み直さない。前の 1 ビットずつ読む作りと同じ結果）
     mutating func bits(_ count: Int) -> Int? {
+        guard position + count <= bytes.count * 8 else {
+            position = max(position, bytes.count * 8)
+            return nil
+        }
         var value = 0
         for _ in 0..<count {
-            guard position < bytes.count * 8 else { return nil }
             let bit = (bytes[position >> 3] >> (7 - UInt8(position & 7))) & 1
             value = value << 1 | Int(bit)
             position += 1
         }
         return value
     }
+
+    mutating func skip(_ count: Int) { position += count }
+    mutating func alignToByte() { position = (position + 7) / 8 * 8 }
 
     /// 符号なしの指数ゴロム符号
     mutating func ue() -> Int? {

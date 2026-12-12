@@ -111,24 +111,6 @@ public final class TSDemuxer {
         return events
     }
 
-    /// 同じ TS の中で別のサービスに切り替える。
-    ///
-    /// 受信の途中の端数は残し、PMT と組み立て途中の PES を捨てる。PAT は覚えているので、
-    /// 次の PMT が届けば（通常 0.1 秒以内）新しいサービスの PES が出始める。
-    public func select(serviceID newServiceID: UInt16?) {
-        serviceID = newServiceID
-        program = nil
-        pes.removeAll()
-        // 指定が無ければ PAT の最初の番組。指定したサービスが PAT に無ければ、次の PAT を待つ
-        let found = newServiceID.map { programs[$0] } ?? programs.keys.min().flatMap { programs[$0] }
-        if let pmt = found {
-            if pmtPID != pmt { sections[pmt] = nil }
-            pmtPID = pmt
-        } else {
-            pmtPID = nil
-        }
-    }
-
     /// 選局し直したときなど、途中の状態を捨てる（PMT は次に届いたもので決め直す）
     public func reset() {
         residue.removeAll()
@@ -169,7 +151,7 @@ public final class TSDemuxer {
             }
         }
 
-        // continuity_counter（数え方は TSPacketCounter と同じ）
+        // continuity_counter
         var lost = false
         let last = lastCounter[Int(pid)]
         if hasPayload, last >= 0, !discontinuityIndicator, counter != last, counter != (last + 1) & 0x0F {

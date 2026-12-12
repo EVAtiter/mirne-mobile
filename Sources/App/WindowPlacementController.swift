@@ -250,9 +250,7 @@ final class WindowPlacementController {
 
     /// 十分見えていればそのまま、足りなければ `anchor` の見える範囲へ引き戻した位置
     private func resolvedOrigin(_ origin: CGPoint, size: CGSize, anchor: NSScreen?) -> CGPoint {
-        ViewerWindowPositioning.resolvedOrigin(origin, windowSize: size,
-                                               visibleFrames: NSScreen.screens.map(\.visibleFrame),
-                                               anchor: anchor?.visibleFrame) ?? origin
+        ViewerWindowPositioning.resolvedOnScreens(origin, windowSize: size, anchor: anchor)
     }
 
     private func hideUntilRestored(_ window: NSWindow) {
@@ -369,5 +367,14 @@ final class WindowPlacementController {
             guard !Task.isCancelled else { return }
             self?.reposition()
         }
+    }
+}
+
+extension ViewerWindowPositioning {
+    /// 今の画面の並びで、十分見えていればそのまま、足りなければ `anchor` の見える範囲へ引き戻した位置
+    /// （視聴の窓の大きさを戻すときと、窓の位置を戻すときで共通）
+    static func resolvedOnScreens(_ origin: CGPoint, windowSize: CGSize, anchor: NSScreen?) -> CGPoint {
+        resolvedOrigin(origin, windowSize: windowSize, visibleFrames: NSScreen.screens.map(\.visibleFrame),
+                       anchor: anchor?.visibleFrame) ?? origin
     }
 }

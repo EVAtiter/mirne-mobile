@@ -42,8 +42,6 @@ struct MediaView: View {
             }
         }
         .mediaPresentation($album, windowID: MediaPhotoWindowID.main) { MediaPhotoView(album: $0) }
-        .onChange(of: environment.mainCommands.pending, initial: true) {
-        }
     }
 
     // MARK: 種類を選ぶ
@@ -204,19 +202,10 @@ enum MediaFileDetail {
     static func text(_ file: MediaFile) -> String? {
         guard let original = file.original else { return nil }
         var parts: [String] = []
-        if let seconds = original.durationSeconds { parts.append(duration(seconds)) }
+        if let seconds = original.durationSeconds { parts.append(PlaybackTimeFormat.text(seconds)) }
         if let resolution = original.resolution { parts.append(resolution.replacingOccurrences(of: "x", with: " × ")) }
         if let size = original.size { parts.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) }
         return parts.isEmpty ? nil : parts.joined(separator: "・")
-    }
-
-    /// 長さ（1 時間を超えれば時:分:秒、ほかは分:秒）
-    static func duration(_ seconds: Double) -> String {
-        let total = Int(seconds.rounded())
-        let hours = total / 3600
-        let minutes = total % 3600 / 60
-        let rest = total % 60
-        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
     }
 }
 

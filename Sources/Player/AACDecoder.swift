@@ -21,12 +21,21 @@ struct ADTSHeader: Equatable {
     /// channel_configuration 0（PCE で指定）は、いまはステレオとして扱う
     var channels: Int { channelConfiguration == 7 ? 8 : max(channelConfiguration, 2) }
 
+    /// 同期語（0xFFF）で始まるか
+    static func hasSyncWord(_ first: UInt8, _ second: UInt8) -> Bool {
+        first == 0xFF && second & 0xF0 == 0xF0
+    }
+
+    /// 3・4 バイト目から audioObjectType・sampling_frequency_index・channel_configuration を読む
+    /// （再生と計測の ES の下調べで共通。2026-12-12 にまとめた）
+    static func format(_ byte2: UInt8, _ byte3: UInt8) -> (objectType: Int, sampleRateIndex: Int, channelConfiguration: Int) {
+        (Int(byte2 >> 6) + 1, Int((byte2 >> 2) & 0x0F), Int((byte2 & 1) << 2 | byte3 >> 6))
+    }
+
     init?(_ bytes: UnsafeRawBufferPointer, at offset: Int) {
-        guard offset + 7 <= bytes.count, bytes[offset] == 0xFF, bytes[offset + 1] & 0xF0 == 0xF0 else { return nil }
+        guard offset + 7 <= bytes.count, Self.hasSyncWord(bytes[offset], bytes[offset + 1]) else { return nil }
         let protectionAbsent = bytes[offset + 1] & 1 == 1
-        objectType = Int(bytes[offset + 2] >> 6) + 1
-        sampleRateIndex = Int((bytes[offset + 2] >> 2) & 0x0F)
-        channelConfiguration = Int((bytes[offset + 2] & 1) << 2 | bytes[offset + 3] >> 6)
+        (objectType, sampleRateIndex, channelConfiguration) = Self.format(bytes[offset + 2], bytes[offset + 3])
         frameLength = Int(bytes[offset + 3] & 0x03) << 11 | Int(bytes[offset + 4]) << 3 | Int(bytes[offset + 5] >> 5)
         headerLength = protectionAbsent ? 7 : 9
         guard frameLength > headerLength, sampleRateIndex < Self.sampleRates.count else { return nil }
@@ -135,7 +144,7 @@ final class AACDecoder {
                     continue
                 }
                 guard offset + header.frameLength <= buffer.count else { break }  // 続きは次の PES
-                let frameDuration = Int64(ADTSHeader.samplesPerFrame) * 90_000 / Int64(header.sampleRate)
+                let frameDuration = Int64(ADTSHeader.samplesPerFrame) * MPEGClock.ticksPerSecond / Int64(header.sampleRate)
                 let framePTS: Int64
                 if let pts, !usedPTS, offset >= carriedCount {
                     framePTS = pts
@@ -330,7 +339,7 @@ final class AACDecoder {
         var sample: CMSampleBuffer?
         CMAudioSampleBufferCreateReadyWithPacketDescriptions(
             allocator: nil, dataBuffer: block, formatDescription: formatDescription,
-            sampleCount: Int(packets), presentationTimeStamp: CMTime(value: pts, timescale: 90_000),
+            sampleCount: Int(packets), presentationTimeStamp: MPEGClock.time(pts),
             packetDescriptions: nil, sampleBufferOut: &sample)
         return sample
     }
@@ -421,25 +430,25 @@ enum AACLeadingElements {
 
     /// 最初の SCE・CPE・CCE・LFE（または END）までの要素の種類と、途中の PCE。読めなければ nil
     static func read(_ raw: UnsafeRawBufferPointer) -> (kinds: [Kind], programConfig: ProgramConfig?)? {
-        var reader = BitReader(raw)
+        var reader = BitReader([UInt8](raw))   // ビットの読み手は H.264 と共通（TSPipeline）
         var kinds: [Kind] = []
         var programConfig: ProgramConfig?
-        while let id = reader.read(3), let kind = Kind(rawValue: id) {
+        while let id = reader.bits(3), let kind = Kind(rawValue: id) {
             kinds.append(kind)
             switch kind {
             case .singleChannel, .channelPair, .couplingChannel, .lowFrequency, .end:
                 return (kinds, programConfig)
             case .fill:
-                guard var count = reader.read(4) else { return nil }
+                guard var count = reader.bits(4) else { return nil }
                 if count == 15 {
-                    guard let escape = reader.read(8) else { return nil }
+                    guard let escape = reader.bits(8) else { return nil }
                     count += escape - 1
                 }
                 reader.skip(count * 8)
             case .dataStream:
-                guard reader.read(4) != nil, let align = reader.read(1), var count = reader.read(8) else { return nil }
+                guard reader.bits(4) != nil, let align = reader.bits(1), var count = reader.bits(8) else { return nil }
                 if count == 255 {
-                    guard let escape = reader.read(8) else { return nil }
+                    guard let escape = reader.bits(8) else { return nil }
                     count += escape
                 }
                 if align == 1 { reader.alignToByte() }
@@ -448,24 +457,24 @@ enum AACLeadingElements {
                 guard let config = readProgramConfig(&reader) else { return nil }
                 programConfig = config
             }
-            guard !reader.exhausted else { return nil }
+            guard !reader.isExhausted else { return nil }
         }
         return nil
     }
 
     private static func readProgramConfig(_ reader: inout BitReader) -> ProgramConfig? {
-        guard let tag = reader.read(4), let objectType = reader.read(2), let rateIndex = reader.read(4),
-              let frontCount = reader.read(4), let sideCount = reader.read(4), let backCount = reader.read(4),
-              let lfeCount = reader.read(2), let assocCount = reader.read(3), let ccCount = reader.read(4) else { return nil }
+        guard let tag = reader.bits(4), let objectType = reader.bits(2), let rateIndex = reader.bits(4),
+              let frontCount = reader.bits(4), let sideCount = reader.bits(4), let backCount = reader.bits(4),
+              let lfeCount = reader.bits(2), let assocCount = reader.bits(3), let ccCount = reader.bits(4) else { return nil }
         // ミックスダウンの指定（mono 4 ビット・stereo 4 ビット・matrix 2+1 ビット）
         for extra in [4, 4, 3] {
-            guard let present = reader.read(1) else { return nil }
+            guard let present = reader.bits(1) else { return nil }
             if present == 1 { reader.skip(extra) }
         }
         func elements(_ count: Int) -> [ProgramConfig.Element]? {
             var list: [ProgramConfig.Element] = []
             for _ in 0..<count {
-                guard let pair = reader.read(1), let tag = reader.read(4) else { return nil }
+                guard let pair = reader.bits(1), let tag = reader.bits(4) else { return nil }
                 list.append(.init(isPair: pair == 1, tag: tag))
             }
             return list
@@ -473,35 +482,16 @@ enum AACLeadingElements {
         guard let front = elements(frontCount), let side = elements(sideCount), let back = elements(backCount) else { return nil }
         var lfe: [Int] = []
         for _ in 0..<lfeCount {
-            guard let tag = reader.read(4) else { return nil }
+            guard let tag = reader.bits(4) else { return nil }
             lfe.append(tag)
         }
         reader.skip(assocCount * 4 + ccCount * 5)
         reader.alignToByte()
-        guard let commentBytes = reader.read(8) else { return nil }
+        guard let commentBytes = reader.bits(8) else { return nil }
         reader.skip(commentBytes * 8)
-        guard !reader.exhausted else { return nil }
+        guard !reader.isExhausted else { return nil }
         return ProgramConfig(tag: tag, objectType: objectType + 1, sampleRateIndex: rateIndex,
                              front: front, side: side, back: back, lowFrequencyTags: lfe)
-    }
-
-    /// ビットを先頭から読む
-    private struct BitReader {
-        let raw: UnsafeRawBufferPointer
-        var position = 0
-        init(_ raw: UnsafeRawBufferPointer) { self.raw = raw }
-        var exhausted: Bool { position > raw.count * 8 }
-        mutating func read(_ count: Int) -> Int? {
-            guard position + count <= raw.count * 8 else { return nil }
-            var value = 0
-            for _ in 0..<count {
-                value = value << 1 | Int(raw[position / 8] >> (7 - position % 8) & 1)
-                position += 1
-            }
-            return value
-        }
-        mutating func skip(_ count: Int) { position += count }
-        mutating func alignToByte() { position = (position + 7) / 8 * 8 }
     }
 }
 

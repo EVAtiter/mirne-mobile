@@ -27,6 +27,9 @@ public enum NasneLinkState: Sendable, Equatable {
 public final class LiveStatusMonitor {
     /// 最後に読めた世代。読めなかったら nil（各画面は世代に頼らない読み直しに切り替える）
     public private(set) var generations: LiveGenerations?
+    /// 最後に読めた集約ステータス（世代と同じときに消す）。「情報」の画面の状態・B-CAS カードの確かめは、
+    /// nasne に別に頼まずにこれを読む（2026-12-12。前はそれぞれが同じ頼みを読んでいた）
+    @ObservationIgnored public private(set) var latestStatus: LiveStatus?
     /// nasne に届くか
     public private(set) var link: NasneLinkState
     /// オフラインのまま `NasneLinkPolicy.giveUpAfter` が経ち、自動の読み直しを止めた
@@ -55,6 +58,7 @@ public final class LiveStatusMonitor {
     public func poll() async {
         let status = await Self.read(deviceInfo)
         if let status {
+            latestStatus = status
             generations = LiveGenerations(status)
             failures = 0
             offlineSince = nil
@@ -65,6 +69,7 @@ public final class LiveStatusMonitor {
             // オフラインと見なす前の 1 回の取りこぼしでは世代を消さない（すぐ読み直す。消すと各画面が時間で読み直しに走る）
             guard failures >= NasneLinkPolicy.failuresBeforeOffline else { return }
             generations = nil
+            latestStatus = nil
             if link != .offline { offlineSince = .now }
             link = .offline
         }

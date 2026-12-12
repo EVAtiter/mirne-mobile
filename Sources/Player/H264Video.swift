@@ -182,21 +182,27 @@ enum H264Parser {
 
     /// SEI に recovery point（payloadType 6）があるか
     static func seiHasRecoveryPoint(_ nal: [UInt8]) -> Bool {
+        seiPayload(nal, type: H264NALType.recoveryPointPayload) != nil
+    }
+
+    /// SEI の NAL から、種類が `type` の最初の SEI の中身を返す（無ければ nil。長さが足りなければ届いている分だけ）。
+    /// recovery point と pic_timing の読み方で共通（前は 2 つの写しがあった。2026-12-12）
+    static func seiPayload(_ nal: [UInt8], type: Int) -> [UInt8]? {
         let rbsp = ElementaryStreamFormat.unescapeRBSP(Array(nal.dropFirst()))
         var i = 0
         while i < rbsp.count, rbsp[i] != 0x80 {
             var payloadType = 0
             while i < rbsp.count, rbsp[i] == 0xFF { payloadType += 255; i += 1 }
-            guard i < rbsp.count else { return false }
+            guard i < rbsp.count else { return nil }
             payloadType += Int(rbsp[i]); i += 1
             var payloadSize = 0
             while i < rbsp.count, rbsp[i] == 0xFF { payloadSize += 255; i += 1 }
-            guard i < rbsp.count else { return false }
+            guard i < rbsp.count else { return nil }
             payloadSize += Int(rbsp[i]); i += 1
-            if payloadType == H264NALType.recoveryPointPayload { return true }
+            if payloadType == type { return Array(rbsp[i..<min(rbsp.count, i + payloadSize)]) }
             i += payloadSize
         }
-        return false
+        return nil
     }
 
     /// NAL ユニットを、4 バイトの長さを前に付けた形（AVCC）につなぐ
@@ -214,12 +220,10 @@ enum H264Parser {
 
 /// H.264 の SPS を、描画が読む MPEG-2 の言葉に写す
 enum H264FrameDescription {
-    /// MPEG-2 の frame_rate_code と、そのフレームレート（`MPEG2FrameRate` の表と同じ）
-    static let frameRateCodes: [(code: UInt8, rate: Double)] = [
-        (1, 24000.0 / 1001), (2, 24), (3, 25), (4, 30000.0 / 1001), (5, 30), (6, 50), (7, 60000.0 / 1001), (8, 60),
-    ]
+    /// MPEG-2 の frame_rate_code と、そのフレームレート（描画と同じ `MPEG2FrameRate` の表）
+    static let frameRateCodes = MPEG2FrameRate.table.map { (code: $0.code, rate: $0.rate) }
     /// フレームレートが分からないときの frame_rate_code（29.97。日本の放送）
-    static let defaultFrameRateCode: UInt8 = 4
+    static let defaultFrameRateCode = MPEG2FrameRate.defaultCode
     /// 表示のアスペクト比を 16:9・4:3 と見なす許容の幅。
     /// BT.601 の SAR（40:33・10:11）は有効幅 704 で 16:9・4:3 になる値なので、幅 720 の絵では
     /// 1.818・1.364 になり、16:9（1.778）・4:3（1.333）から 0.03〜0.04 ずれる。それも受け入れる幅にする。
@@ -228,10 +232,10 @@ enum H264FrameDescription {
     /// 放送から作ったモバイル画質の大きさ。SAR が無い・1:1 でも 16:9 と見なす。
     /// 1:1 のままだと 3:2 になり、放送の絵ではありえない（SIE 製の nasne のモバイル画質が 3:2 で描かれた。2026-11-26）
     static let standardDefinitionSize = ElementaryStreamFormat.VideoSize(width: 720, height: 480)
-    /// MPEG-2 の aspect_ratio_information（2 = 4:3、3 = 16:9、1 = 画素が正方形）
-    static let aspect4x3: UInt8 = 2
-    static let aspect16x9: UInt8 = 3
-    static let aspectSquare: UInt8 = 1
+    /// MPEG-2 の aspect_ratio_information（描画と同じ `MPEG2AspectRatio` の符号）
+    static let aspect4x3 = MPEG2AspectRatio.fourByThree
+    static let aspect16x9 = MPEG2AspectRatio.sixteenByNine
+    static let aspectSquare = MPEG2AspectRatio.square
 
     static func sequence(_ parameters: ElementaryStreamFormat.H264SequenceParameters) -> MPEG2Sequence {
         let rateCode = parameters.frameRate.flatMap { rate in
@@ -297,9 +301,8 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
     private var waitingForRandomAccess = true
     private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
 
-    private let pendingLock = NSLock()
-    private var pending: [Int: PendingH264Frame] = [:]
-    private var nextToken = 1
+    /// 復号に出したフレームのメタデータ（`PendingFrameTable`）
+    private let pending = PendingFrameTable()
     private let countersLock = NSLock()
     private var errors = 0
     /// セッションが使えなくなった（`kVTInvalidSessionErr`）。次の decode の前に作り直す。
@@ -403,16 +406,11 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
         }
         formatDescription = description
 
-        let attributes: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: MPEG2VideoDecoder.pixelFormat,
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
-        ]
         var callback = VTDecompressionOutputCallbackRecord(
             decompressionOutputCallback: { decoderReference, frameReference, status, _, imageBuffer, _, _ in
                 guard let decoderReference else { return }
                 let decoder = Unmanaged<H264VideoDecoder>.fromOpaque(decoderReference).takeUnretainedValue()
-                guard let pending = decoder.takePending(Int(bitPattern: frameReference)) else { return }
+                guard let pending = decoder.pending.take(Int(bitPattern: frameReference)) else { return }
                 guard status == noErr, let imageBuffer else {
                     decoder.recordError(status)
                     return
@@ -424,7 +422,7 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
         var created: VTDecompressionSession?
         let createStatus = VTDecompressionSessionCreate(allocator: nil, formatDescription: description,
                                                         decoderSpecification: nil,
-                                                        imageBufferAttributes: attributes as CFDictionary,
+                                                        imageBufferAttributes: VideoToolboxSample.imageBufferAttributes,
                                                         outputCallback: &callback, decompressionSessionOut: &created)
         if createStatus != noErr {
             logger.error("H.264 の VTDecompressionSessionCreate が失敗した: \(createStatus, privacy: .public)")
@@ -433,44 +431,13 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
     }
 
     private func submit(_ sampleData: Data, pts: Int64, dts: Int64?, sequence: MPEG2Sequence, picture: MPEG2PictureInfo) {
-        guard let session, let formatDescription else { return }
-        var block: CMBlockBuffer?
-        let length = sampleData.count
-        CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: length, blockAllocator: nil,
-                                           customBlockSource: nil, offsetToData: 0, dataLength: length,
-                                           flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-        guard let block else { return }
-        sampleData.withUnsafeBytes {
-            _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: length)
-        }
-        var timing = CMSampleTimingInfo(duration: .invalid,
-                                        presentationTimeStamp: CMTime(value: pts, timescale: 90_000),
-                                        decodeTimeStamp: dts.map { CMTime(value: $0, timescale: 90_000) } ?? .invalid)
-        var size = length
-        var sample: CMSampleBuffer?
-        CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: formatDescription,
-                                  sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                                  sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
-        guard let sample else { return }
-
-        pendingLock.lock()
-        let token = nextToken
-        nextToken += 1
-        pending[token] = PendingH264Frame(pts: pts, sequence: sequence, picture: picture)
-        pendingLock.unlock()
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
-                                                       flags: [._EnableAsynchronousDecompression],
-                                                       frameRefcon: UnsafeMutableRawPointer(bitPattern: token),
-                                                       infoFlagsOut: nil)
-        if status != noErr, takePending(token) != nil {
+        guard let session, let formatDescription,
+              let sample = VideoToolboxSample.make(sampleData, pts: pts, dts: dts, format: formatDescription) else { return }
+        let token = pending.register(PendingFrame(pts: pts, sequence: sequence, picture: picture))
+        let status = VideoToolboxSample.decode(sample, session: session, token: token)
+        if status != noErr, pending.take(token) != nil {
             recordError(status)
         }
-    }
-
-    fileprivate func takePending(_ token: Int) -> PendingH264Frame? {
-        pendingLock.lock()
-        defer { pendingLock.unlock() }
-        return pending.removeValue(forKey: token)
     }
 
     fileprivate func recordError(_ status: OSStatus) {
@@ -480,13 +447,6 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
         }
         logger.debug("H.264 の復号に失敗した: \(status, privacy: .public)")
     }
-}
-
-/// 復号に出したフレームのメタデータ
-private struct PendingH264Frame {
-    let pts: Int64
-    let sequence: MPEG2Sequence
-    let picture: MPEG2PictureInfo
 }
 
 // MARK: - ピクチャの組み方（フィールド・pic_struct）
@@ -555,28 +515,12 @@ extension H264Parser {
 
     /// SEI の pic_timing の pic_struct。SPS が pic_struct を載せないと言っていれば nil
     static func picStruct(_ nal: [UInt8], parameters: ElementaryStreamFormat.H264SequenceParameters) -> Int? {
-        guard parameters.picStructPresent else { return nil }
-        let rbsp = ElementaryStreamFormat.unescapeRBSP(Array(nal.dropFirst()))
-        var i = 0
-        while i < rbsp.count, rbsp[i] != 0x80 {
-            var payloadType = 0
-            while i < rbsp.count, rbsp[i] == 0xFF { payloadType += 255; i += 1 }
-            guard i < rbsp.count else { return nil }
-            payloadType += Int(rbsp[i]); i += 1
-            var payloadSize = 0
-            while i < rbsp.count, rbsp[i] == 0xFF { payloadSize += 255; i += 1 }
-            guard i < rbsp.count else { return nil }
-            payloadSize += Int(rbsp[i]); i += 1
-            if payloadType == picTimingPayload {
-                var reader = BitReader(Array(rbsp[i..<min(rbsp.count, i + payloadSize)]))
-                if let lengths = parameters.hrdDelayLengths {
-                    _ = reader.bits(lengths.cpbRemoval); _ = reader.bits(lengths.dpbOutput)
-                }
-                return reader.bits(4)
-            }
-            i += payloadSize
+        guard parameters.picStructPresent, let payload = H264Parser.seiPayload(nal, type: picTimingPayload) else { return nil }
+        var reader = BitReader(payload)
+        if let lengths = parameters.hrdDelayLengths {
+            _ = reader.bits(lengths.cpbRemoval); _ = reader.bits(lengths.dpbOutput)
         }
-        return nil
+        return reader.bits(4)
     }
 }
 

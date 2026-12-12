@@ -102,7 +102,7 @@ struct ContentHTTPTests {
 
     @Test("Content-Type のパラメータの名前は大文字小文字を区別せず、引用符を外す")
     func parsesContentType() {
-        let (type, parameters) = DTCPContentHTTP.parseContentType(
+        let (type, parameters) = ContentType.parse(
             #"Application/X-DTCP1; dtcp1HOST="192.0.2.1"; DTCP1PORT=57343; CONTENTFORMAT="video/vnd.dlna.mpeg-tts""#)
         #expect(type == "application/x-dtcp1")
         #expect(parameters["dtcp1host"] == "192.0.2.1")

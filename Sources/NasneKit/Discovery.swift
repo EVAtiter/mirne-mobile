@@ -144,16 +144,7 @@ enum SSDPTransport {
 
     /// `NOTIFY` の生存の知らせで、NT が `target` のものの LOCATION。ほかの形は nil
     static func parseAnnouncement(_ data: Data, target: String = mediaServerSearchTarget) -> String? {
-        let text = String(decoding: data, as: UTF8.self)
-        let lines = text.components(separatedBy: "\r\n")
-        guard let first = lines.first, first.hasPrefix("NOTIFY ") else { return nil }
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            if line.isEmpty { break }
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            headers[line[..<colon].trimmingCharacters(in: .whitespaces).uppercased()] =
-                line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        }
+        guard let (first, headers) = message(data), first.hasPrefix("NOTIFY ") else { return nil }
         guard headers["NTS"] == aliveNotificationSubtype, headers["NT"] == target,
               let location = headers["LOCATION"], !location.isEmpty else { return nil }
         return location
@@ -180,9 +171,16 @@ enum SSDPTransport {
     }
 
     static func parse(_ data: Data) -> SSDPResponse? {
+        guard let (first, headers) = message(data), first.contains("200") else { return nil }
+        return SSDPResponse(headers: headers)
+    }
+
+    /// SSDP の文（M-SEARCH の応答・NOTIFY）を 1 行目と見出しに分ける（見出しの名前は大文字にそろえる）。
+    /// 応答と知らせで共通（前は 2 つの写しがあった。2026-12-12）。1 行目が無ければ nil
+    static func message(_ data: Data) -> (firstLine: String, headers: [String: String])? {
         let text = String(decoding: data, as: UTF8.self)
         let lines = text.components(separatedBy: "\r\n")
-        guard let first = lines.first, first.contains("200") else { return nil }
+        guard let first = lines.first else { return nil }
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             if line.isEmpty { break }
@@ -190,7 +188,7 @@ enum SSDPTransport {
             let name = line[..<colon].trimmingCharacters(in: .whitespaces).uppercased()
             headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        return SSDPResponse(headers: headers)
+        return (first, headers)
     }
 }
 
@@ -306,9 +304,7 @@ public struct SSDPDiscoveryService: DiscoveryService {
         }
         var devices: [NasneDevice] = []
         for location in locations {
-            guard let url = URL(string: location),
-                  let device = try? await describer.describe(url), device.isNasne,
-                  udn == nil || device.udn == udn else { continue }
+            guard let device = await describeNasne(at: location, udn: udn) else { continue }
             if !devices.contains(where: { $0.udn == device.udn && $0.host == device.host }) {
                 devices.append(device)
             }
@@ -319,6 +315,13 @@ public struct SSDPDiscoveryService: DiscoveryService {
             devices = await listenForAnnouncements(known: Set(locations), udn: udn)
         }
         return devices
+    }
+
+    /// 記述の在りかから記述を取り、nasne で、`udn` があればその台のときだけ返す（応答と知らせで共通）
+    private func describeNasne(at location: String, udn: String?) async -> NasneDevice? {
+        guard let url = URL(string: location), let device = try? await describer.describe(url), device.isNasne,
+              udn == nil || device.udn == udn else { return nil }
+        return device
     }
 
     /// M-SEARCH で見つからなかったとき、生存の知らせ（NOTIFY）を待つ。nasne（`udn` があればその nasne）が 1 台見つかったところで返す
@@ -335,9 +338,7 @@ public struct SSDPDiscoveryService: DiscoveryService {
             for location in locations {
                 known.insert(location)
                 heard += 1
-                guard let url = URL(string: location),
-                      let device = try? await describer.describe(url), device.isNasne,
-                      udn == nil || device.udn == udn else { continue }
+                guard let device = await describeNasne(at: location, udn: udn) else { continue }
                 diagnostics(.discovery, "SSDP の知らせ: \(heard) か所目で nasne・\(started.elapsedMilliseconds) ms")
                 return [device]
             }

@@ -195,7 +195,7 @@ struct H264DecoderTests {
         #expect(first.sequence.width == 160 && first.sequence.height == 96)
         #expect(first.sequence.progressiveSequence && first.picture.progressiveFrame)
         #expect(CVPixelBufferGetWidth(first.pixelBuffer) == 160)
-        #expect(CVPixelBufferGetPixelFormatType(first.pixelBuffer) == MPEG2VideoDecoder.pixelFormat)
+        #expect(CVPixelBufferGetPixelFormatType(first.pixelBuffer) == VideoToolboxSample.pixelFormat)
     }
 
     @Test("MBAFF のインターレースも復号し、プログレッシブでないと渡す（描画がデインターレースする）")

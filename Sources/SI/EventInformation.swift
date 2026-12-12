@@ -63,7 +63,7 @@ public struct ProgramGenre: Sendable, Equatable, Hashable {
     }
 }
 
-/// EIT の 1 セクション。版が変わったときだけ `SIReader` が返す。
+/// EIT の 1 セクション（nasne の番組表の EPGGet が返すもの）。
 public struct EITSection: Sendable, Equatable {
     public var tableID: UInt8
     public var serviceID: UInt16
@@ -74,8 +74,6 @@ public struct EITSection: Sendable, Equatable {
     /// 番組。短形式イベント記述子の無いイベントは含まない（番組名が無いので）
     public var events: [BroadcastEvent]
 
-    /// 自 TS の現在・次の番組（EIT[p/f] actual）。セクション 0 が現在、1 が次
-    public var isPresentFollowing: Bool { tableID == SITables.tableIDPresentFollowing }
     /// 自 TS の番組表（EIT[schedule] actual）
     public var isSchedule: Bool { SITables.scheduleTableIDs.contains(tableID) }
     /// 他 TS の番組表（EIT[schedule] other）。BS の番組表は、これも受けないと番組が揃わない局がある（torne mobile HB §73）
@@ -84,20 +82,12 @@ public struct EITSection: Sendable, Equatable {
 
 /// 番組情報の表の読み方（ARIB STD-B10）。
 enum SITables {
-    /// EIT を運ぶ PID（H-EIT・M-EIT・L-EIT）
-    static let eitPIDs: Set<UInt16> = [0x0012, 0x0026, 0x0027]
-    /// TDT・TOT を運ぶ PID
-    static let timePID: UInt16 = 0x0014
     /// EIT の table_id（p/f の自 TS から、スケジュールの他 TS まで）
     static let eitTableIDs: ClosedRange<UInt8> = 0x4E...0x6F
-    /// 自 TS の現在・次の番組
-    static let tableIDPresentFollowing: UInt8 = 0x4E
     /// 自 TS の番組表（基本情報 0x50〜0x57・拡張情報 0x58〜0x5F）
     static let scheduleTableIDs: ClosedRange<UInt8> = 0x50...0x5F
     /// 他 TS の番組表（基本情報 0x60〜0x67・拡張情報 0x68〜0x6F）
     static let otherScheduleTableIDs: ClosedRange<UInt8> = 0x60...0x6F
-    static let tableIDTDT: UInt8 = 0x70
-    static let tableIDTOT: UInt8 = 0x73
     /// 短形式イベント記述子
     static let shortEventDescriptor: UInt8 = 0x4D
     /// 拡張形式イベント記述子（項目名と項目の並び。番組内容・出演者・番組名など）
@@ -117,7 +107,8 @@ enum SITables {
         let mjd = Int(bytes[base]) << 8 | Int(bytes[base + 1])
         // MJD 40587 = 1970-01-01
         let days = mjd - 40587
-        guard let hours = bcd(bytes[base + 2]), let minutes = bcd(bytes[base + 3]), let seconds = bcd(bytes[base + 4]) else { return nil }
+        guard let hours = BCD.value(bytes[base + 2]), let minutes = BCD.value(bytes[base + 3]),
+              let seconds = BCD.value(bytes[base + 4]) else { return nil }
         let local = TimeInterval(days * 86400 + hours * 3600 + minutes * 60 + seconds)
         return Date(timeIntervalSince1970: local - TimeInterval(japan.secondsFromGMT()))
     }
@@ -126,14 +117,9 @@ enum SITables {
     static func duration(_ bytes: ArraySlice<UInt8>) -> Int? {
         let base = bytes.startIndex
         guard bytes.count >= 3, !bytes.allSatisfy({ $0 == 0xFF }),
-              let hours = bcd(bytes[base]), let minutes = bcd(bytes[base + 1]), let seconds = bcd(bytes[base + 2]) else { return nil }
+              let hours = BCD.value(bytes[base]), let minutes = BCD.value(bytes[base + 1]),
+              let seconds = BCD.value(bytes[base + 2]) else { return nil }
         return hours * 3600 + minutes * 60 + seconds
-    }
-
-    private static func bcd(_ byte: UInt8) -> Int? {
-        let high = Int(byte >> 4), low = Int(byte & 0x0F)
-        guard high < 10, low < 10 else { return nil }
-        return high * 10 + low
     }
 
     /// EIT のセクションを読む（CRC は呼び出し側で確かめる）。
@@ -249,73 +235,17 @@ enum SITables {
     }
 }
 
-/// TS から番組情報（EIT）と放送の時刻（TDT・TOT）を読む。
-public final class SIReader {
-    public enum Item: Sendable, Equatable {
-        /// 版が変わった（または初めて届いた）EIT のセクション
-        case eventSection(EITSection)
-        /// TDT・TOT の時刻
-        case time(Date)
+/// 2 桁の BCD（1 バイト）の読み方（番組の長さ〔EIT〕と字幕の表示時刻で共通。2026-12-12 にまとめた）
+enum BCD {
+    /// 桁が 0〜9 でなければ nil（番組の長さ。未定の 0xFF を見分ける）
+    static func value(_ byte: UInt8) -> Int? {
+        let high = Int(byte >> 4), low = Int(byte & 0x0F)
+        guard high < 10, low < 10 else { return nil }
+        return high * 10 + low
     }
 
-    /// 同じ表の同じセクションを見分ける
-    private struct SectionKey: Hashable {
-        var tableID: UInt8
-        var transportStreamID: UInt16
-        var serviceID: UInt16
-        var sectionNumber: UInt8
-    }
-
-    private var residue = [UInt8]()
-    private var sections: [UInt16: SectionAssembler] = [:]
-    /// 同じ版の同じセクションは繰り返し届くので、版が変わったときだけ返す。
-    /// 版ごとに覚えると番組が切り替わるたびに増え続けるので、セクションごとに最後の版だけを持つ
-    /// （数は表・サービス・セクション番号の組み合わせで頭打ちになる）
-    private var versions: [SectionKey: UInt8] = [:]
-
-    public init() {}
-
-    public func feed(_ data: Data) -> [Item] {
-        var items: [Item] = []
-        residue.append(contentsOf: data)
-        var offset = 0
-        while residue.count - offset >= TSPacket.size {
-            guard residue[offset] == TSPacket.syncByte else {
-                offset += 1
-                continue
-            }
-            let packet = residue[offset..<offset + TSPacket.size]
-            offset += TSPacket.size
-            let base = packet.startIndex
-            let pid = UInt16(packet[base + 1] & 0x1F) << 8 | UInt16(packet[base + 2])
-            guard SITables.eitPIDs.contains(pid) || pid == SITables.timePID, packet[base + 3] & 0x10 != 0 else { continue }
-            let start = 4 + (packet[base + 3] & 0x20 != 0 ? 1 + Int(packet[base + 4]) : 0)
-            guard start < TSPacket.size else { continue }
-            let assembler = sections[pid] ?? SectionAssembler()
-            sections[pid] = assembler
-            let found = Array(packet).withUnsafeBufferPointer {
-                assembler.feed(UnsafeBufferPointer(rebasing: $0[start...]), unitStart: packet[base + 1] & 0x40 != 0, lost: false)
-            }
-            for section in found {
-                if let item = handle(section) { items.append(item) }
-            }
-        }
-        residue.removeFirst(offset)
-        return items
-    }
-
-    private func handle(_ section: [UInt8]) -> Item? {
-        guard let tableID = section.first else { return nil }
-        if tableID == SITables.tableIDTDT || tableID == SITables.tableIDTOT {
-            // TDT には CRC が無い
-            guard tableID == SITables.tableIDTDT || PSI.crcIsValid(section), section.count >= 8,
-                  let time = SITables.time(section[3..<8]) else { return nil }
-            return .time(time)
-        }
-        guard PSI.crcIsValid(section), let parsed = SITables.parseEIT(section) else { return nil }
-        let key = SectionKey(tableID: tableID, transportStreamID: parsed.transportStreamID, serviceID: parsed.serviceID,
-                             sectionNumber: parsed.sectionNumber)
-        guard versions.updateValue(parsed.version, forKey: key) != parsed.version else { return nil }
-        return .eventSection(parsed)
+    /// 桁を確かめずに読む（字幕の表示時刻。前からこの読み方で、壊れた桁でも止めない）
+    static func uncheckedValue(_ byte: UInt8) -> Int {
+        Int(byte >> 4) * 10 + Int(byte & 0x0F)
     }
 }

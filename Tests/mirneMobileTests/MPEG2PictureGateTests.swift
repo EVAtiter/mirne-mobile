@@ -49,6 +49,15 @@ struct MPEG2PictureGateTests {
         #expect(gate.damagedPictures == 2)
     }
 
+    @Test("捨てたピクチャは、欠けていても数えない（回したものだけ数える）")
+    func countsOnlyAdmittedDamage() {
+        var gate = MPEG2PictureGate()
+        let skipped = gate.admit(picture(.predicted), hasSequenceHeader: false, damaged: true)
+        #expect(!skipped)
+        #expect(gate.damagedPictures == 0)
+        #expect(gate.skippedBeforeIntra == 1)
+    }
+
     @Test("始め直すと、また I まで捨てる")
     func restartWaitsForIntraAgain() {
         var gate = MPEG2PictureGate()

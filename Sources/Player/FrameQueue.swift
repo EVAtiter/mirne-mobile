@@ -61,7 +61,7 @@ public final class FrameQueue: @unchecked Sendable {
         guard var index = frames.lastIndex(where: { $0.pts <= time }) else { return nil }
         if index > 0 {
             let skipped = frames[index - 1]
-            let grace = MPEG2FrameRate.frameDuration90k(code: skipped.sequence.frameRateCode) / 2 * Self.unshownGraceFields
+            let grace = MPEG2FrameRate.fieldDuration90k(code: skipped.sequence.frameRateCode) * Self.unshownGraceFields
             if skipped.pts != presentedPTS, time - frames[index].pts < grace {
                 index -= 1
             }

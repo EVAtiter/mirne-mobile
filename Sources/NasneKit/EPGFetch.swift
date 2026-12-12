@@ -209,7 +209,7 @@ public enum EPGFormat {
             guard pngLength > 0, logoHeaderSize + pngLength <= record.count else { continue }
             let png = Data(record[logoHeaderSize..<(logoHeaderSize + pngLength)])
             // パレットの無いロゴに ARIB の共通固定色を足す（足さないと絵として読めない）
-            if png.starts(with: [0x89, 0x50, 0x4E, 0x47]) { logos[serviceID] = ARIBLogo.addingCommonPalette(to: png) }
+            if png.starts(with: ARIBLogo.signature) { logos[serviceID] = ARIBLogo.addingCommonPalette(to: png) }
         }
         return logos
     }
@@ -234,10 +234,8 @@ public struct EPGServiceRef: Sendable, Equatable, Hashable {
     /// 版数表に拡張（0x58・0x59）の版数があるか（flags 0x4000）
     public var hasExtended: Bool
 
-    /// 番組表の保存の鍵（ネットワーク・TS・サービス）
-    public var key: EPGStore.ServiceKey {
-        EPGStore.ServiceKey(networkID: networkID, transportStreamID: transportStreamID, serviceID: serviceID)
-    }
+    /// 番組表の保存の鍵（ネットワーク・TS・サービス。組み方は `BroadcastServiceTriple.guideServiceKey`）
+    public var key: EPGStore.ServiceKey { guideServiceKey }
 
     public init(networkID: Int, transportStreamID: Int, serviceID: Int, hasBasic: Bool = true, hasExtended: Bool = true) {
         self.networkID = networkID

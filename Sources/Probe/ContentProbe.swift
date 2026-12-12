@@ -106,7 +106,7 @@ enum HeadCommand {
             return
         }
         say("  HEAD\(extra.map { "（\($0.0): \($0.1)）" } ?? ""): HTTP \(response.statusCode)（\(elapsed(start))）")
-        let (mediaType, parameters) = DTCPContentHTTP.parseContentType(response.value(forHTTPHeaderField: "Content-Type") ?? "")
+        let (mediaType, parameters) = ContentType.parse(response.value(forHTTPHeaderField: "Content-Type") ?? "")
         var typeLine = "    Content-Type: \(mediaType.isEmpty ? "なし" : mediaType)・パラメータ \(parameters.keys.sorted().joined(separator: ","))"
         if let format = parameters["contentformat"] { typeLine += "・CONTENTFORMAT \(format)" }
         if let akeHost = parameters["dtcp1host"] { typeLine += "・DTCP1HOST は nasne と\(akeHost == host ? "同じ" : "別")" }

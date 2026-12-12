@@ -83,6 +83,9 @@ public struct NasnePorts: Sendable, Equatable {
 /// 放送の種別（アプリの中の値。モデルと控えに入る）。FW 2.60 では WebAPI の broadcastingType と xsrs の属性の値に等しい。
 /// 実測したのは地上だけ（WebAPI の broadcastingType=2、SOAP の "DTT"）
 public enum BroadcastingType {
+    /// nasne が扱う放送の種類の全部（地上・BS・CS の順。局のロゴを取る・番組表の控えを数えるときに使う）
+    public static let all = [terrestrial, bs, cs]
+
     public static let terrestrial = 2
     /// BS（局のロゴを `channelLogoDataGet` で取れることを 2026-11-22 に Buffalo 製で確かめた）
     public static let bs = 3
@@ -301,6 +304,8 @@ public struct SOAPArgumentNames: Sendable {
     /// （SIE 製は 203・500、Buffalo 製は 647・1000 を指定して全件が返った。2026-11-21）。
     /// 頼む回数が減り、起動したときの読み込みが短くなる。全件に足りなければ頁を送る
     public let titleListRequestCount: Int
+    /// 予約の一覧（`X_GetRecordScheduleList`）で 1 回に頼む件数（予約は 100 件まで。足りなければ頁を送る）
+    public let scheduleListRequestCount: Int
 }
 
 /// SOAP のサービスとアクションの表
@@ -356,7 +361,7 @@ public struct SOAPTable: Sendable {
             objectID: "ObjectID", browseFlag: "BrowseFlag", searchCriteria: "SearchCriteria", filter: "Filter",
             startingIndex: "StartingIndex", requestedCount: "RequestedCount", sortCriteria: "SortCriteria",
             browseDirectChildren: "BrowseDirectChildren", browseMetadata: "BrowseMetadata", allProperties: "*", requestAll: 0,
-            titleListRequestCount: 1000))
+            titleListRequestCount: 1000, scheduleListRequestCount: 50))
 }
 
 // MARK: - DLNA
@@ -370,6 +375,9 @@ public struct DLNATable: Sendable {
     public var recordingItemPrefix: String { allRecordingsContainer + recordingItemSeparator }
     /// 入れ物と録画の ID の間の部分
     public let recordingItemSeparator: String
+    /// 録画の item の id の中で、一覧の ID の直前に来る部分（DIDL の item から ID を取り出すときに探す。
+    /// 表の組によらず同じ形と見ている〔確かめたのは標準の表だけ〕）
+    public static let recordingIDMarker = "pvr?id="
     /// ライブの木の根（直下が帯域の container）
     public let liveTunerContainer: String
     /// 放送の種別 → 帯域の container id の末尾（例：地上は `DTTB`）
@@ -382,7 +390,7 @@ public struct DLNATable: Sendable {
     /// 最初に確かめた表（地上の帯域は SIE 製・Buffalo 製とも `DTTB`。BS の帯域は `BS`〔Buffalo 製は 2026-11-18 の Browse で、SIE 製は torne mobile HB §39〕）
     static let base = DLNATable(
         allRecordingsContainer: "0/video/all",
-        recordingItemSeparator: "/pvr?id=",
+        recordingItemSeparator: "/" + recordingIDMarker,
         liveTunerContainer: "0/video/LiveTuner",
         liveBandSuffixes: [BroadcastingType.terrestrial: "DTTB", BroadcastingType.bs: "BS", BroadcastingType.cs: "CS"],
         mediaFolderContainers: [.video: "0/video/folder", .music: "0/music/folder", .photo: "0/photo/folder"],

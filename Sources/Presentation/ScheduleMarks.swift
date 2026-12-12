@@ -45,7 +45,7 @@ public struct ScheduleMarks: Sendable, Equatable {
         var manual: [ServiceKey: [Span]] = [:]
         for schedule in schedules {
             let service = ServiceKey(broadcastingType: schedule.channel.broadcastingType, serviceID: schedule.channel.serviceID)
-            if let eventID = schedule.eventID, eventID != 0 {
+            if schedule.isLinkedToProgram, let eventID = schedule.eventID {
                 linked.insert(EventKey(service: service, eventID: eventID))
             } else {
                 manual[service, default: []].append(Span(start: schedule.start, end: schedule.end))

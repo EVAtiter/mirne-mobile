@@ -93,15 +93,7 @@ private struct AboutDocumentSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(AboutDocumentLayout.textPadding)
             }
-            if !SheetCloseLayout.closesAtTop {
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("閉じる", action: close)
-                        .keyboardShortcut(.cancelAction)
-                }
-                .padding(SettingsSheetLayout.barPadding)
-            }
+            if !SheetCloseLayout.closesAtTop { SheetBottomCloseBar(close: close) }
         }
         // Mac のシートの窓の大きさ（iOS はシートの大きさを OS が決める）
         .sheetResizableSize(minimum: AboutDocumentLayout.minimumSize, ideal: AboutDocumentLayout.idealSize)

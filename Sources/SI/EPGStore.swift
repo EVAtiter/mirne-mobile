@@ -44,9 +44,7 @@ public struct EPGStoreError: Error, LocalizedError {
 public final class EPGStore: @unchecked Sendable {
     /// 番組表の場所（`~/Library/Application Support/mirne-mobile/epg.sqlite`）
     public static func defaultFileURL() throws -> URL {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-        return support.appendingPathComponent("mirne-mobile", isDirectory: true).appendingPathComponent("epg.sqlite")
+        AppFiles.url("epg.sqlite")
     }
 
     /// 表の作りの版。変えたら作り直す（1 → 2 はジャンルの列を足すだけなので、集めた番組を残して列を足す）

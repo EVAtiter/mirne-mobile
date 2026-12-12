@@ -43,6 +43,7 @@ public enum ARIBLogo {
     static let transparentIndex = 8
     /// 色の型「パレット式」（PNG の IHDR）
     static let indexedColorType: UInt8 = 3
+    /// PNG の署名（8 バイト。番組表の応答からロゴを取り出すときも、これで PNG かを見る）
     static let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
     /// 署名（8）+ IHDR のチャンク（長さ 4・種類 4・中身 13・CRC 4）
     static let endOfHeader = 8 + 4 + 4 + 13 + 4

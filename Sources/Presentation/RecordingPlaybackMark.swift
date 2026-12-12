@@ -50,9 +50,9 @@ public struct RecordingPlaybackStatus: Sendable, Equatable {
     }
 }
 
-/// 再生している行の進み具合の棒（再生の位置と長さから。手元の視聴の記録の棒の代わりに出す）
+/// 進み具合の棒と残りの秒（再生している行と、途中まで見た録画の行・詳細で共通）
 public enum RecordingPlaybackProgress {
-    /// 棒の値（0〜長さに丸める）と残りの秒。位置か長さが分からなければ nil
+    /// 棒の値（0〜長さに丸める）と残りの秒（長さから棒の値を引いて丸める）。位置か長さが分からなければ nil
     public static func values(position: Double?, duration: Double?) -> (value: Double, total: Double, remaining: Int)? {
         guard let position, let duration, duration > 0 else { return nil }
         let value = min(max(position, 0), duration)

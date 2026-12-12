@@ -29,10 +29,7 @@ struct GuideDaySteppers: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Button("前の日", systemImage: "chevron.left") { move(-1) }
-                .disabled(!canGoBack)
-            Button("次の日", systemImage: "chevron.right") { move(1) }
-                .disabled(!canGoForward)
+            GuideDayStepButtons(canGoBack: canGoBack, canGoForward: canGoForward, move: move)
         }
         .labelStyle(.iconOnly)
         .barButtonGroupChrome()

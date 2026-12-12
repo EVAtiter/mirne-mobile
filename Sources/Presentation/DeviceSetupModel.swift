@@ -80,8 +80,8 @@ public final class DeviceSetupModel {
 
     private func merge(_ found: [NasneDevice]) {
         for device in found where device.isNasne {
-            let key = device.udn.isEmpty ? device.host : device.udn
-            if let index = devices.firstIndex(where: { ($0.udn.isEmpty ? $0.host : $0.udn) == key }) {
+            let key = NasneIdentity.key(udn: device.udn, host: device.host)
+            if let index = devices.firstIndex(where: { NasneIdentity.key(udn: $0.udn, host: $0.host) == key }) {
                 devices[index] = device
             } else {
                 devices.append(device)

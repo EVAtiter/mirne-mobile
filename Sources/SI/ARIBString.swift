@@ -50,7 +50,8 @@ public struct ARIBStringDecoder {
         static let color: UInt8 = 0x90
         static let flashing: UInt8 = 0x91
         static let conceal: UInt8 = 0x92
-        static let pattern: UInt8 = 0x93
+        /// POL（パターン極性）
+        static let polarity: UInt8 = 0x93
         static let writingMode: UInt8 = 0x94
         static let macro: UInt8 = 0x95
         static let highlight: UInt8 = 0x97
@@ -315,7 +316,7 @@ public struct ARIBStringDecoder {
         let rest = bytes.count - index
         func clamp(_ n: Int) -> Int { min(n, rest) }
         switch bytes[index] {
-        case Control.parameterizedActivePositionForward, Control.sizeControl, Control.flashing, Control.pattern,
+        case Control.parameterizedActivePositionForward, Control.sizeControl, Control.flashing, Control.polarity,
              Control.writingMode, Control.highlight, Control.repeatCharacter:
             return clamp(2)
         case Control.activePositionSet:

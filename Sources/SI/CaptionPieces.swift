@@ -218,30 +218,34 @@ struct CaptionPieceReader {
     }
 }
 
-/// 字幕の画面の制御で使う符号（ARIB STD-B24 第二編 表 7-14〜7-16）
+/// 字幕の画面の制御で使う符号（ARIB STD-B24 第二編 表 7-14〜7-16）。
+/// 文字列の読み手（`ARIBStringDecoder.Control`）と同じ符号はそちらの値を使い、字幕でだけ使う符号をここに足す
+/// （前は同じ符号を 2 つの表に書いていた。2026-12-12）
 enum CaptionControl {
+    private typealias Shared = ARIBStringDecoder.Control
+
     static let activePositionBackward: UInt8 = 0x08
     static let activePositionForward: UInt8 = 0x09
-    static let activePositionDown: UInt8 = 0x0A
+    static let activePositionDown = Shared.activePositionDown
     static let activePositionUp: UInt8 = 0x0B
     static let clearScreen: UInt8 = 0x0C
-    static let activePositionReturn: UInt8 = 0x0D
-    static let parameterizedActivePositionForward: UInt8 = 0x16
-    static let activePositionSet: UInt8 = 0x1C
+    static let activePositionReturn = Shared.activePositionReturn
+    static let parameterizedActivePositionForward = Shared.parameterizedActivePositionForward
+    static let activePositionSet = Shared.activePositionSet
     /// 前景色の 8 色（BKF〜WHF）の最初
     static let blackForeground: UInt8 = 0x80
     static let whiteForeground: UInt8 = 0x87
-    static let smallSize: UInt8 = 0x88
-    static let middleSize: UInt8 = 0x89
-    static let normalSize: UInt8 = 0x8A
-    static let sizeControl: UInt8 = 0x8B
-    static let color: UInt8 = 0x90
-    static let flashing: UInt8 = 0x91
-    static let polarity: UInt8 = 0x93
-    static let highlight: UInt8 = 0x97
-    static let repeatCharacter: UInt8 = 0x98
-    static let controlSequence: UInt8 = 0x9B
-    static let time: UInt8 = 0x9D
+    static let smallSize = Shared.smallSize
+    static let middleSize = Shared.middleSize
+    static let normalSize = Shared.normalSize
+    static let sizeControl = Shared.sizeControl
+    static let color = Shared.color
+    static let flashing = Shared.flashing
+    static let polarity = Shared.polarity
+    static let highlight = Shared.highlight
+    static let repeatCharacter = Shared.repeatCharacter
+    static let controlSequence = Shared.controlSequence
+    static let time = Shared.time
 }
 
 /// 既定のマクロ（ARIB STD-B24 第二編 表 7-13）。符号 0x60〜0x6F が展開するもの。

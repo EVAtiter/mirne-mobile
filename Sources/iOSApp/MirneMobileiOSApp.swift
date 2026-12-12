@@ -18,29 +18,12 @@ struct MirneMobileiOSApp: App {
 /// 最初の画面：登録が無ければ登録の画面、あれば主画面（macOS の主ウインドウと同じ形）
 struct IPadRootView: View {
     @Environment(AppEnvironment.self) private var environment
-    /// 文字の大きさ（macOS の主ウインドウと同じ設定の鍵）
-    @AppStorage(MainWindowSettingsKey.textSize) private var textSize = MainTextSize.initial.rawValue
     /// 再生の画面を出しているか（主画面の上に全画面で重ねる）
     @State private var showsViewer = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            NavigationStack {
-                if let services = environment.services, let channels = environment.channels, let liveStatus = environment.liveStatus {
-                    MainScreen(services: services, liveStatus: liveStatus, channels: channels,
-                               openViewer: { showsViewer = true })
-                        .navigationBarTitleDisplayMode(.inline)
-                } else {
-                    SetupView(model: environment.makeSetupModel())
-                        .navigationTitle("mirne mobile")
-                }
-            }
-            // 保存した登録を読めなかったとき（主画面の知らせの帯と同じ形・同じ下端）
-            if let restoreError = environment.restoreError {
-                MainNoticeBar(notices: [.error(id: "restore", restoreError)], perform: { _ in }, dismiss: { _ in })
-            }
-        }
-        .mainTextSize(MainTextSize.saved(textSize))
+        // 中身は macOS の主ウインドウと共通（`RootContent`）。再生は主画面の上に全画面で重ねる
+        RootContent(openViewer: { showsViewer = true })
         // 再生の画面（閉じると再生を終える。macOS で視聴ウィンドウを閉じたときと同じ）
         .fullScreenCover(isPresented: $showsViewer) {
             ViewerView { showsViewer = false }

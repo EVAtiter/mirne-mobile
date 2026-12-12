@@ -80,7 +80,7 @@ public struct Channel: Sendable, Equatable, Hashable {
     }
 
     /// xsrs の書き方（`0x%04x`）
-    public var serviceIDHex: String { String(format: "0x%04x", serviceID) }
+    public var serviceIDHex: String { XSRSNumber.hex(serviceID) }
 
     /// `source` は誤りの出どころ（読んだエンドポイント）
     init(json: JSONObject, broadcastingType: Int, source: String) throws {
@@ -259,13 +259,13 @@ public struct WebAPIDeviceInfoService: Sendable {
     }
 
     public func deviceInfo() async throws -> DeviceInfo {
-        let name = try await transport.getJSON(endpoints.boxNameGet)
+        let name = try await boxName()
         let version = try await transport.getJSON(endpoints.softwareVersionGet)
         let date = try await transport.getJSON(endpoints.currDateGet)
         let area = try await transport.getJSON(endpoints.areaInfoGet)
         let setup = try await transport.getJSON(endpoints.isFinishSetup)
         let update = try await transport.getJSON(endpoints.updateCheck)
-        return DeviceInfo(name: name.string("name") ?? "", softwareVersion: version.string("softwareVersion") ?? "",
+        return DeviceInfo(name: name, softwareVersion: version.string("softwareVersion") ?? "",
                           currentDate: date.string("currDate"), areaIdentifierCode: area.int("areaIdentifierCode"),
                           pref: area.int("pref"), finishedSetup: setup.flag("finishSetUpFlag"),
                           updateExists: update.flag("existFlag"))

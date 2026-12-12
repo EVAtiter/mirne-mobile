@@ -27,10 +27,6 @@ extension View {
 enum SheetCloseLayout {
     /// 「閉じる」を左上の × にするか（macOS 版：下の帯の「閉じる」）。「キャンセル」と「予約する」のように対になるシートは、どちらの OS も下の帯のまま
     static let closesAtTop = false
-    /// × の大きさ・余白（体感の値。画面で見て決める）
-    static let buttonSize: CGFloat = 28
-    static let horizontalPadding: CGFloat = 16
-    static let topPadding: CGFloat = 16
 }
 
 /// 何かを作る・変えるシート（予約のシート）のボタンの置き場

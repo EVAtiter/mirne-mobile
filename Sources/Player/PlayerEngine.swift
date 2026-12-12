@@ -23,7 +23,7 @@ enum PlaybackTiming {
     /// 再生を始める前に圧縮のまま溜めておく映像の長さの上限（90 kHz。8 秒）。超えたら古い GOP から捨てる
     static let pendingVideoLimit: Int64 = 720_000
     /// PCR がこれ以上飛んだら不連続とみなして、時計を張り直す（90 kHz。1 秒）
-    static let discontinuityThreshold: Int64 = 90_000
+    static let discontinuityThreshold: Int64 = MPEGClock.ticksPerSecond
     /// 描いてから画面に出るまでの遅れの初期値（90 kHz。60 Hz の 1 回 = 1500）。
     /// 実際の遅れは VideoRenderer が画面に出た時刻から測って置き換える（実測では約 4 回ぶん・約 70 ms）
     static let initialPresentationDelay: Int64 = 1500
@@ -57,9 +57,6 @@ public struct PlaybackStatistics: Sendable {
     public var starts = 0
     /// 再生開始までにかかった時間（最初のデータを受け取ってから）
     public var firstStartDelay: Duration?
-    /// 直近のサービス切替から再生開始までにかかった時間
-    public var lastSwitchDelay: Duration?
-    public var switches = 0
     /// 受信している PCR と、いま表示している時刻の差（ミリ秒）。生放送からの遅れの目安
     public var latency: Double?
     /// いま再生している音声が二重音声か
@@ -122,12 +119,9 @@ public final class PlayerEngine: @unchecked Sendable {
     private var firstData: ContinuousClock.Instant?
     /// 映像の最初の I ピクチャが届いた時刻（音声を待ち始めた時刻）
     private var videoReadyAt: ContinuousClock.Instant?
-    private var switchRequested: ContinuousClock.Instant?
-    /// 次の feed で切り替えるサービス（外側の nil は「要求なし」、内側の nil は「既定のサービス」）
-    private var pendingService: UInt16??
     private let lock = NSLock()
     private var selectedDualMono = DualMonoChannel.initial
-    /// 選びたい音声 ES（nil なら先頭。どのスレッドからでも書く。lock で守る）。選局・サービスの切替で先頭に戻す
+    /// 選びたい音声 ES（nil なら先頭。どのスレッドからでも書く。lock で守る）。選局し直すと先頭に戻す
     private var preferredAudio: AudioTrack?
     /// いま再生している音声 ES（feed の中でだけ触る）
     private var activeAudio: AudioTrack?
@@ -185,7 +179,7 @@ public final class PlayerEngine: @unchecked Sendable {
         guard isPlaying else { return nil }
         let now = synchronizer.currentTime()
         guard now.isValid else { return nil }
-        return Int64((now.seconds * 90_000).rounded())
+        return MPEGClock.ticks(rounding: now.seconds)
     }
 
     /// ホスト時刻（CACurrentMediaTime の秒）のときの時計の時刻（90 kHz・先読みを含まない）
@@ -193,7 +187,7 @@ public final class PlayerEngine: @unchecked Sendable {
         let hostTime = CMTime(seconds: host, preferredTimescale: 1_000_000_000)
         let converted = CMSyncConvertTime(hostTime, from: CMClockGetHostTimeClock(), to: synchronizer.timebase)
         guard converted.isValid else { return nil }
-        return Int64((converted.seconds * 90_000).rounded())
+        return MPEGClock.ticks(rounding: converted.seconds)
     }
 
     public var statistics: PlaybackStatistics {
@@ -201,10 +195,10 @@ public final class PlayerEngine: @unchecked Sendable {
         defer { lock.unlock() }
         var copy = stats
         if playing, let lastPCR {
-            copy.latency = Double(lastPCR - Int64(synchronizer.currentTime().seconds * 90_000)) / 90.0
+            copy.latency = MPEGClock.milliseconds(lastPCR - MPEGClock.ticks(rounding: synchronizer.currentTime().seconds))
         }
         if playing, let lastAudioPTS {
-            copy.audioAhead = Double(lastAudioPTS - Int64(synchronizer.currentTime().seconds * 90_000)) / 90.0
+            copy.audioAhead = MPEGClock.milliseconds(lastAudioPTS - MPEGClock.ticks(rounding: synchronizer.currentTime().seconds))
         }
         copy.audioFailures = audioDecoder.failures
         return copy
@@ -224,8 +218,7 @@ public final class PlayerEngine: @unchecked Sendable {
         guard wasPlaying else { return }
         // 止める前に描いて止めた後に画面に出た絵で、描いてから出るまでの見込みを測らないように
         // （測ると見込みが下がり、止めた時点の絵が選ばれなくなって黒くなることがあった。2026-11-19）
-        advanceEpoch()
-        synchronizer.setRate(0, time: synchronizer.currentTime())
+        changeClockRate(0, time: synchronizer.currentTime())
     }
 
     /// 一時停止から戻る
@@ -235,8 +228,7 @@ public final class PlayerEngine: @unchecked Sendable {
             return playing
         }
         guard wasPlaying else { return }
-        advanceEpoch()
-        synchronizer.setRate(rate, time: synchronizer.currentTime())
+        changeClockRate(rate, time: synchronizer.currentTime())
     }
 
     public var isPaused: Bool { lock.withLock { paused } }
@@ -252,8 +244,7 @@ public final class PlayerEngine: @unchecked Sendable {
             return playing && !paused
         }
         guard running else { return }
-        advanceEpoch()
-        synchronizer.setRate(newRate, time: synchronizer.currentTime())
+        changeClockRate(newRate, time: synchronizer.currentTime())
     }
 
     /// いまの時計を始めた時刻（90 kHz。巻き戻りを解いた PTS）。再生前と、時計を張り直した直後は nil。
@@ -279,7 +270,7 @@ public final class PlayerEngine: @unchecked Sendable {
         let videoEnd = pendingVideoEnd
         lock.unlock()
         guard isPlaying else { return nil }
-        let now = Int64((synchronizer.currentTime().seconds * 90_000).rounded())
+        let now = MPEGClock.ticks(rounding: synchronizer.currentTime().seconds)
         let ends = [audioEnd, videoEnd].compactMap { $0 }
         guard let end = ends.min() else { return nil }
         return end - now
@@ -333,7 +324,7 @@ public final class PlayerEngine: @unchecked Sendable {
     public var audioStatus: AudioStatus { lock.withLock { publishedAudio } }
 
     /// 音声 ES を選ぶ。どのスレッドから呼んでもよく、次の `feed` から効く。
-    /// 番組の境目で PMT が変わっても同じ component_tag の音声を続ける。選局し直す・サービスを切り替えると先頭に戻す
+    /// 番組の境目で PMT が変わっても同じ component_tag の音声を続ける。選局し直すと先頭に戻す
     public func selectAudio(_ track: AudioTrack?) {
         lock.withLock { preferredAudio = track }
     }
@@ -341,7 +332,6 @@ public final class PlayerEngine: @unchecked Sendable {
     /// 受信した TS を渡す（同じタスクから順に呼ぶこと）
     public func feed(_ data: Data) {
         if firstData == nil { firstData = .now }
-        applyPendingService()
         updateActiveAudio()
         for event in demuxer.feed(data) {
             switch event {
@@ -362,36 +352,6 @@ public final class PlayerEngine: @unchecked Sendable {
         startIfReady()
         decodePendingVideo()
         publishAudioStatus()
-    }
-
-    /// 同じ TS の中で別のサービスに切り替える（選局し直さない）。
-    ///
-    /// どのスレッドから呼んでもよい。次の `feed` の始めに切り替える（demux の状態は feed の中でしか触らない）。
-    /// 切り替えでは時計を止めて空にし、新しいサービスの PMT・最初の I ピクチャを待って始め直す。
-    public func requestService(_ serviceID: UInt16?) {
-        lock.lock()
-        pendingService = .some(serviceID)
-        switchRequested = .now
-        lock.unlock()
-    }
-
-    private func applyPendingService() {
-        lock.lock()
-        let request = pendingService
-        pendingService = nil
-        lock.unlock()
-        guard case let .some(serviceID) = request else { return }
-        restartClock(reason: "サービスを \(serviceID.map(String.init) ?? "既定") に切り替え")
-        demuxer.select(serviceID: serviceID)
-        // 別のサービスでは先頭（既定）の音声から始める
-        activeAudio = nil
-        captionPID = nil
-        audioLayout = nil
-        lock.withLock { preferredAudio = nil }
-        lock.lock()
-        stats.switches += 1
-        stats.discontinuities -= 1  // 切替は不連続に数えない
-        lock.unlock()
     }
 
     /// いまのサービスに字幕の ES があるか（描く側が読む）
@@ -470,7 +430,7 @@ public final class PlayerEngine: @unchecked Sendable {
         lastPCR = value
         lock.unlock()
         if let previous, discontinuity || abs(value - previous) > PlaybackTiming.discontinuityThreshold {
-            restartClock(reason: discontinuity ? "PCR の不連続の印" : "PCR が \(Double(value - previous) / 90_000) 秒飛んだ")
+            restartClock(reason: discontinuity ? "PCR の不連続の印" : "PCR が \(MPEGClock.seconds(value - previous)) 秒飛んだ")
             // 張り直した後の最初の PCR として扱う
             pcrClock.reset()
             lock.lock()
@@ -489,8 +449,7 @@ public final class PlayerEngine: @unchecked Sendable {
     /// 時計を止め、復号器・出力・時刻に並べたもの（映像・音声・字幕）を空にして、再生前に戻す。
     /// `stop` と `restartClock` の共通の手順（2026-11-21 にまとめた。前は両方に同じ並びを書いていた）
     private func clearTimeline() {
-        advanceEpoch()
-        synchronizer.setRate(0, time: .zero)
+        changeClockRate(0, time: .zero)
         audioRenderer.flush()
         // 復号中のフレームを出し切らせてから空にする（逆だと、空にした後に前の時刻のフレームが入る）
         videoDecoder.reset()
@@ -558,7 +517,7 @@ public final class PlayerEngine: @unchecked Sendable {
                 lock.lock()
                 stats.audioFrames += 1
                 stats.isDualMono = audioDecoder.isDualMono
-                lastAudioPTS = Int64(sample.presentationTimeStamp.seconds * 90_000)
+                lastAudioPTS = MPEGClock.ticks(rounding: sample.presentationTimeStamp.seconds)
                 if firstAudioPTS == nil { firstAudioPTS = lastAudioPTS }
                 lock.unlock()
             }
@@ -590,7 +549,7 @@ public final class PlayerEngine: @unchecked Sendable {
         guard let time = packet.pts.map({ captionClock.unwrap($0) }) ?? now else { return }
         captions.apply(layout, at: time)
         // 届いた時点で、出すべき時刻までどれだけ余裕があったか（負なら届いた時にはもう過ぎていて、その分遅れて出る）
-        let margin = now.map { String(format: "%+.0f ms", Double(time - $0) / 90) } ?? "-（再生前）"
+        let margin = now.map { String(format: "%+.0f ms", MPEGClock.milliseconds(time - $0)) } ?? "-（再生前）"
         let delays = layout.texts.map(\.delay).filter { $0 > 0 }
         captionLogger.info("字幕の本文: PTS \(packet.pts == nil ? "なし（届いた時に出す）" : "あり", privacy: .public)・届いた時点の余裕 \(margin, privacy: .public)・並び \(layout.texts.count, privacy: .public)・文字 \(layout.texts.reduce(0) { $0 + $1.text.unicodeScalars.count }, privacy: .public)・CS \(layout.clear ? "あり" : "なし", privacy: .public)・待ち \(delays.isEmpty ? "なし" : delays.map { "\($0) ms" }.joined(separator: " "), privacy: .public)")
         lock.withLock { stats.captionStatements += 1 }
@@ -614,7 +573,7 @@ public final class PlayerEngine: @unchecked Sendable {
     /// 再生中なら、時計より `videoDecodeAhead` 先の DTS までの映像を復号する
     private func decodePendingVideo() {
         guard lock.withLock({ playing }), !pendingVideo.isEmpty else { return }
-        let now = Int64((synchronizer.currentTime().seconds * 90_000).rounded())
+        let now = MPEGClock.ticks(rounding: synchronizer.currentTime().seconds)
         var decoded = 0
         for item in pendingVideo {
             guard item.dts <= now + PlaybackTiming.videoDecodeAhead else { break }
@@ -631,6 +590,12 @@ public final class PlayerEngine: @unchecked Sendable {
             let next = pendingVideo.dropFirst().firstIndex(where: \.isRandomAccess) ?? pendingVideo.count
             pendingVideo.removeFirst(next)
         }
+    }
+
+    /// 時計の速さ（と時刻）を変える。必ず先に世代を進める（決まりを構造で守るため、時計を変えるのはここだけ。2026-12-12）
+    private func changeClockRate(_ rate: Float, time: CMTime) {
+        advanceEpoch()
+        synchronizer.setRate(rate, time: time)
     }
 
     /// 時計を変える前に呼ぶ（描画側が、変わる前に描いた絵を新しい時計で測らないように）
@@ -690,14 +655,13 @@ public final class PlayerEngine: @unchecked Sendable {
         let (pcr, audio) = lock.withLock { (lastPCR, lastAudioPTS) }
         let lead: (Int64?) -> String = { pts in
             guard let pts, let pcr else { return "-" }
-            return String(format: "%.0f", Double(pts - pcr) / 90)
+            return String(format: "%.0f", MPEGClock.milliseconds(pts - pcr))
         }
         let videoEnd = pendingVideo.last?.pts
         logger.notice("再生開始: 始める時刻 \(lead(start), privacy: .public) ms・映像の末尾 \(lead(videoEnd), privacy: .public) ms・音声の末尾 \(lead(audio), privacy: .public) ms（PCR から）・待った \(waited.formatted(.units(allowed: [.milliseconds])), privacy: .public)")
         logger.notice("音声の組み立て: \(self.audioFramingSummary, privacy: .public)")
-        advanceEpoch()
         // 一時停止中に揃ったら、止めたまま始める（resume で動かす）
-        synchronizer.setRate(lock.withLock { paused ? 0 : playbackRate }, time: CMTime(value: start, timescale: 90_000))
+        changeClockRate(lock.withLock { paused ? 0 : playbackRate }, time: MPEGClock.time(start))
         lock.lock()
         playing = true
         currentStartPTS = start
@@ -706,66 +670,8 @@ public final class PlayerEngine: @unchecked Sendable {
         if stats.firstStartDelay == nil, let firstData {
             stats.firstStartDelay = .now - firstData
         }
-        if let switchRequested {
-            stats.lastSwitchDelay = .now - switchRequested
-            self.switchRequested = nil
-        }
         lock.unlock()
-        logger.info("再生を始めた（\(Double(start) / 90_000, privacy: .public) 秒）")
-    }
-}
-
-/// TS ファイルを、PCR の進みに合わせた速さで読み出す（生放送の代わり。検証用）。
-///
-/// PCR が飛んだら、そこを新しい起点にする（つないだファイルでも止まらない）。
-public struct TSFileSource: Sendable {
-    /// 1 回に読む量（約 18 Mbps で 30 ms 程度）
-    static let chunkSize = 188 * 360
-
-    public let url: URL
-
-    public init(url: URL) {
-        self.url = url
-    }
-
-    /// 最後まで読んだら終わる。`deliver` はデータを受け取るたびに呼ばれる
-    public func run(deliver: @Sendable (Data) -> Void) async throws {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var pcrPID: UInt16?
-        var origin: (pcr: Int64, wall: ContinuousClock.Instant)?
-        var lastPCR: Int64?
-        while let data = try handle.read(upToCount: Self.chunkSize), !data.isEmpty {
-            try Task.checkCancellation()
-            // 塊の中の最後の PCR まで待つ
-            var newest: Int64?
-            data.withUnsafeBytes { bytes in
-                var offset = 0
-                while offset + TSPacket.size <= bytes.count {
-                    defer { offset += TSPacket.size }
-                    guard bytes[offset] == TSPacket.syncByte, bytes[offset + 3] & 0x20 != 0, bytes[offset + 4] >= 7,
-                          bytes[offset + 5] & 0x10 != 0 else { continue }
-                    let pid = UInt16(bytes[offset + 1] & 0x1F) << 8 | UInt16(bytes[offset + 2])
-                    if pcrPID == nil { pcrPID = pid }
-                    guard pid == pcrPID else { continue }
-                    newest = Int64(bytes[offset + 6]) << 25 | Int64(bytes[offset + 7]) << 17 | Int64(bytes[offset + 8]) << 9
-                        | Int64(bytes[offset + 9]) << 1 | Int64(bytes[offset + 10]) >> 7
-                }
-            }
-            if let pcr = newest {
-                if let last = lastPCR, abs(pcr - last) > PlaybackTiming.discontinuityThreshold {
-                    origin = nil
-                }
-                lastPCR = pcr
-                if let origin {
-                    let due = origin.wall + .microseconds((pcr - origin.pcr) * 1_000_000 / 90_000)
-                    if due > .now { try await Task.sleep(until: due) }
-                } else {
-                    origin = (pcr, .now)
-                }
-            }
-            deliver(data)
-        }
+        logger.info("再生を始めた（\(MPEGClock.seconds(start), privacy: .public) 秒）")
     }
 }
 

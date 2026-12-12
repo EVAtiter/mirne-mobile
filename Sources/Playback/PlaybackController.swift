@@ -98,7 +98,7 @@ public final class PlaybackController: PlaybackService {
     /// 再生位置（録画の頭からの秒）。読むだけで、基準は変えない（2026-11-21。前は最初に読んだときに基準の PTS を覚えていた）
     public var positionSeconds: Double? {
         guard let now = engine.presentationTime(), let base = basePTS ?? engine.startPTS else { return nil }
-        return max(0, baseSeconds + Double(now - base) / 90_000)
+        return max(0, baseSeconds + MPEGClock.seconds(now - base))
     }
 
     public var canSeek: Bool {
@@ -164,15 +164,10 @@ public final class PlaybackController: PlaybackService {
 
     /// 一時停止。ライブは受信を切って止めた絵を出し続け、再開すると今の放送から見直す（チューナーを空ける。2026-11-20 に決めた）
     public func pause() {
-        guard state == .playing || state == .waiting else { return }
+        guard state.isAdvancing else { return }
         if kind == .live {
-            generation += 1   // 待っている始め直しを古くする
-            pauseWhenStarted = false
-            pausedAt = nil
-            reconnectPosition = 0   // 再開で張り直す（ライブは位置に関わらず今の放送から）
-            state = .paused
-            log("ライブを止めた（受信を切る。再開で今の放送から見直す）")
-            enqueue { [weak self] in await self?.closeSessionKeepingPicture() }
+            // 再開で張り直す（ライブは位置に関わらず今の放送から）
+            closeKeepingPicture(reconnectAt: 0, log: "ライブを止めた（受信を切る。再開で今の放送から見直す）")
             return
         }
         engine.pause()
@@ -227,8 +222,7 @@ public final class PlaybackController: PlaybackService {
     /// 新しい音声で始める（途切れは張り直しの約 1 秒）
     public func cycleAudio() {
         let status = engine.audioStatus
-        guard status.tracks.count > 1, let resource, let position = positionSeconds ?? reconnectPosition,
-              state == .playing || state == .paused || state == .waiting else { return }
+        guard status.tracks.count > 1, let resource, state.isInProgress, let position = restartPosition else { return }
         let next = status.tracks[((status.selectedIndex ?? 0) + 1) % status.tracks.count]
         preferredAudio = next
         reconnect(resource, from: position,
@@ -245,8 +239,8 @@ public final class PlaybackController: PlaybackService {
         let previous = dualMonoChannel
         dualMonoChannel = channel
         engine.dualMonoChannel = channel
-        guard engine.audioStatus.layout == .dualMono, let resource, let position = positionSeconds ?? reconnectPosition,
-              state == .playing || state == .paused || state == .waiting else { return }
+        guard engine.audioStatus.layout == .dualMono, let resource, state.isInProgress,
+              let position = restartPosition else { return }
         reconnect(resource, from: position, log: "二重音声を \(previous) から \(channel) へ切り替える。\(Self.seconds(position)) から張り直す")
     }
 
@@ -261,15 +255,7 @@ public final class PlaybackController: PlaybackService {
             log("ライブの画質を \(current.quality ?? "元") から \(newResource.quality ?? "元") へ（再開で見直す）")
             return
         }
-        let position: Double
-        switch state {
-        case .starting:
-            position = requestedSeconds
-        case .playing, .paused, .waiting:
-            position = positionSeconds ?? reconnectPosition ?? requestedSeconds
-        case .idle, .ended, .failed:
-            return
-        }
+        guard let position = restartPosition else { return }
         resource = newResource
         preferredAudio = nil
         reconnect(newResource, from: position,
@@ -305,26 +291,32 @@ public final class PlaybackController: PlaybackService {
     }
 
     public func suspendForSleep() {
-        let position: Double
-        switch state {
-        case .playing, .waiting, .paused:
-            position = positionSeconds ?? reconnectPosition ?? baseSeconds
-        case .starting:
-            // まだ始まっていなければ、頼んだ位置から
-            position = positionSeconds ?? requestedSeconds
-        case .idle, .ended, .failed:
-            return
-        }
-        guard resource != nil else { return }
+        guard let position = restartPosition, resource != nil else { return }
+        authentication = nil   // スリープの後は nasne の側が変わっているかもしれないので、認証し直す
+        closeKeepingPicture(reconnectAt: position, log: "スリープの前に受信と接続を閉じる（\(Self.seconds(position))。再開で張り直す）")
+        recordCheckpoint(.left)
+    }
+
+    /// 受信と接続を閉じて、止めた絵を出し続ける（ライブの一時停止・スリープの前。2026-12-12 に 2 つの写しをまとめた）。
+    /// 再開すると `position` から張り直す
+    private func closeKeepingPicture(reconnectAt position: Double, log message: String) {
         generation += 1   // 待っている始め直しを古くする
         pauseWhenStarted = false
         pausedAt = nil
         reconnectPosition = position
-        authentication = nil   // スリープの後は nasne の側が変わっているかもしれないので、認証し直す
         state = .paused
-        recordCheckpoint(.left)
-        log("スリープの前に受信と接続を閉じる（\(Self.seconds(position))。再開で張り直す）")
+        log(message)
         enqueue { [weak self] in await self?.closeSessionKeepingPicture() }
+    }
+
+    /// 張り直す元の位置（音声・二重音声・画質の切り替えとスリープで共通。2026-12-12 にまとめた）：
+    /// 始めている途中は頼んだ位置、再生している間は今の位置・張り直す位置・頼んだ位置の順。張り直せない状態なら nil
+    private var restartPosition: Double? {
+        switch state {
+        case .starting: requestedSeconds
+        case .playing, .paused, .waiting: positionSeconds ?? reconnectPosition ?? requestedSeconds
+        case .idle, .ended, .failed: nil
+        }
     }
 
     /// いまの位置（始め直している間は頼んだ位置・最後までなら長さ）を止めどころとして知らせる。
@@ -535,7 +527,7 @@ public final class PlaybackController: PlaybackService {
             let buffering = engine.isPaused && !session.isFinished
                 && (engine.bufferedAhead ?? 0) < PlaybackTimingPolicy.startAhead(for: kind)
             if !buffering {
-                let ahead = Self.seconds(Double(engine.bufferedAhead ?? 0) / 90_000)
+                let ahead = Self.seconds(MPEGClock.seconds(engine.bufferedAhead ?? 0))
                 let waited = bufferingSince.map { "\($0.elapsedMilliseconds) ms" } ?? "-"
                 if pauseWhenStarted {
                     // 始まったら止める予定なら、時計は動かさずに下の pause へ

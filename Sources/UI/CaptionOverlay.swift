@@ -116,16 +116,9 @@ struct CaptionLayer: View {
         .allowsHitTesting(false)
     }
 
-    /// 表示アスペクト比を保って、ウィンドウの中に収めた映像の矩形（描画側の letterboxScale と同じ）
+    /// 表示アスペクト比を保って、ウィンドウの中に収めた映像の矩形（描画と同じ `VideoFit`）
     static func videoRect(in size: CGSize, aspect: Double) -> CGRect {
-        guard size.width > 0, size.height > 0 else { return .zero }
-        let viewAspect = size.width / size.height
-        if viewAspect > aspect {
-            let width = size.height * aspect
-            return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: size.height)
-        }
-        let height = size.width / aspect
-        return CGRect(x: 0, y: (size.height - height) / 2, width: size.width, height: height)
+        VideoFit.rect(displayAspect: aspect, in: size)
     }
 }
 

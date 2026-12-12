@@ -12,7 +12,7 @@ struct MainView: View {
     /// 視聴の画面を開く（OS ごとに違うので、作る側が渡す）。無ければ「ライブ」と録画の再生のボタンを出さない
     let openViewer: (() -> Void)?
     /// 選んでいる切り替えの項目（保存する。知らない値〔前の「設定」を含む〕なら既定の「情報」）
-    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = .info
+    @AppStorage(MainWindowSettingsKey.section) private var selection: MainSection = MainWindowSettingsKey.defaultSection
     /// 設定のシートを出す（シートは nasne を切り替えても開いたままにするため、外側の `MainScreen` が持つ）
     let openSettings: () -> Void
     /// 文字の大きさ（番組表の寸法に掛け、変わったら番組表を作り直す）
@@ -30,7 +30,7 @@ struct MainView: View {
     /// 局のロゴの絵（録画・予約の一覧の行の頭に出す。ロゴが変わったときだけ作り直す）
     @State private var logoImages = ChannelLogoImages()
     /// 番組表にサブチャンネルも並べるか（設定。既定は隠す）
-    @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = false
+    @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = GuideSettingsKey.defaultShowsSubchannels
 
     init(services: NasneServices, liveStatus: LiveStatusMonitor, channels: ChannelCatalog, bsChannels: ChannelCatalog?,
          csChannels: ChannelCatalog?, receives: @escaping @MainActor (Int) -> Bool, logos: ChannelLogoModel?, library: LibraryStore?,
@@ -40,7 +40,9 @@ struct MainView: View {
         self.openSettings = openSettings
         _liveStatus = State(initialValue: liveStatus)
         _info = State(initialValue: InfoModel(services: services, liveStatus: liveStatus))
-        _recordings = State(initialValue: RecordingsModel(services: services, channels: channels, library: library, viewing: viewing,
+        _recordings = State(initialValue: RecordingsModel(services: services, channels: channels,
+                                                          satelliteChannels: [bsChannels, csChannels].compactMap { $0 },
+                                                          library: library, viewing: viewing,
                                                           liveStatus: liveStatus))
         _schedules = State(initialValue: SchedulesModel(schedules: services.schedules, channels: channels,
                                                         satelliteChannels: [bsChannels, csChannels].compactMap { $0 },
@@ -48,7 +50,7 @@ struct MainView: View {
         _media = State(initialValue: MediaModel(services: services, link: liveStatus))
         _lineup = State(initialValue: GuideLineupModel(
             channels: channels, bsChannels: bsChannels, csChannels: csChannels, logos: logos,
-            showsSubchannels: UserDefaults.standard.bool(forKey: GuideSettingsKey.showsSubchannels)))
+            showsSubchannels: GuideSettingsKey.savedShowsSubchannels))
     }
 
     var body: some View {
@@ -167,7 +169,7 @@ struct MainView: View {
                         Button { watchLive(nil) } label: { Label("ライブ", systemImage: LiveSymbol.watch) }
                             .labelStyle(.iconOnly)
                             .help("ライブで見る（前に見た局）")
-                            .disabled(environment.live == nil || !liveStatus.isOnline)
+                            .disabled(!environment.canWatchLive)
                     }
                     Button(action: openSettings) { Label("設定", systemImage: MainToolbarSymbol.settings) }
                         .labelStyle(.iconOnly)
@@ -180,7 +182,7 @@ struct MainView: View {
     /// 各画面の帯の右端に出す「ライブ」「設定」（どの OS も絵だけ）
     private var barAccessories: MainBarAccessories {
         MainBarAccessories(watchLive: watchLive.map { watch in { watch(nil) } },
-                           liveDisabled: environment.live == nil || !liveStatus.isOnline,
+                           liveDisabled: !environment.canWatchLive,
                            openSettings: openSettings)
     }
 

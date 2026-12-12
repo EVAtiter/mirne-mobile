@@ -26,21 +26,18 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
     private var frame: UnsafeMutablePointer<AVFrame>?
     private var pixelBufferPool: CVPixelBufferPool?
     private var poolSize = (width: 0, height: 0)
-    private var sequence: MPEG2Sequence?
-    private var gate = MPEG2PictureGate()
+    /// 回すピクチャを決めるまでの前半（VideoToolbox 版と共通）
+    private var intake = MPEG2PictureIntake()
     private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
 
     /// 復号に出したフレームのメタデータ。FFmpeg には番号だけを渡し、出てきたフレームの pts で引き当てる
-    private var pending: [Int64: PendingPicture] = [:]
+    private var pending: [Int64: PendingFrame] = [:]
     private var nextToken: Int64 = 1
 
-    public var skippedBeforeIntra: Int { gate.skippedBeforeIntra }
-    public var skippedLeadingB: Int { gate.skippedLeadingB }
-    public var damagedPictures: Int { gate.damagedPictures }
+    public var skippedBeforeIntra: Int { intake.gate.skippedBeforeIntra }
+    public var skippedLeadingB: Int { intake.gate.skippedLeadingB }
+    public var damagedPictures: Int { intake.gate.damagedPictures }
     public private(set) var decodeErrors = 0
-    /// ピクチャの形の数（診断用。`takePictureSummary` で出して数え直す）
-    private let censusLock = NSLock()
-    private var census = MPEG2PictureCensus()
 
     public init(onFrame: @escaping FrameHandler) {
         self.onFrame = onFrame
@@ -56,31 +53,24 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
     /// 1 つの PES（1 ピクチャ）を渡す。`pts` は巻き戻りを解いた値
     public func decode(_ payload: Data, pts: Int64, dts: Int64?, damaged: Bool) {
         let scanned = MPEG2Parser.scan(payload)
-        if let newSequence = scanned.sequence, newSequence != sequence {
+        if let newSequence = intake.changedSequence(in: scanned) {
             logger.info("シーケンスが変わった: \(newSequence.width, privacy: .public)×\(newSequence.height, privacy: .public)")
             rebuild(for: newSequence)
         }
-        if let picture = scanned.picture {
-            censusLock.withLock { census.count(picture, pictureCount: scanned.pictureCount) }
-        }
-        guard let picture = scanned.picture, let sequence else { return }
-        guard gate.admit(picture, hasSequenceHeader: scanned.sequence != nil, damaged: damaged) else { return }
+        guard let (picture, sequence) = intake.admit(scanned, damaged: damaged) else { return }
         submit(payload, pts: pts, sequence: sequence, picture: picture)
     }
 
     /// これまでに数えたピクチャの形を 1 行にして、数え直す（何も数えていなければ nil）
     public func takePictureSummary() -> String? {
-        censusLock.withLock {
-            defer { census = MPEG2PictureCensus() }
-            return census.summary(decodeErrors: decodeErrors)
-        }
+        intake.takeSummary(decodeErrors: decodeErrors)
     }
 
     /// 選局し直したときなど、復号途中のものを捨てて最初の I から始め直す
     public func reset() {
         if let codecContext { avcodec_flush_buffers(codecContext) }
         pending.removeAll()
-        gate.restart()
+        intake.restart()
     }
 
     /// 並列の復号で遅れているフレームを出しきる（録画の終わりなど）。出しきった後は最初の I から始め直す
@@ -91,7 +81,7 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
         }
         avcodec_flush_buffers(codecContext)
         pending.removeAll()
-        gate.restart()
+        intake.restart()
     }
 
     // MARK: - FFmpeg
@@ -100,8 +90,7 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
         var old = codecContext
         avcodec_free_context(&old)
         codecContext = nil
-        sequence = newSequence
-        gate.restart()
+        intake.begin(newSequence)
         pending.removeAll()
         guard let codec = avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO), let context = avcodec_alloc_context3(codec) else {
             logger.error("FFmpeg の mpeg2video の復号器を用意できない")
@@ -125,7 +114,7 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
         guard let codecContext, let packet else { return }
         let token = nextToken
         nextToken += 1
-        pending[token] = PendingPicture(pts: pts, sequence: sequence, picture: picture)
+        pending[token] = PendingFrame(pts: pts, sequence: sequence, picture: picture)
         guard av_new_packet(packet, Int32(payload.count)) >= 0 else {
             pending.removeValue(forKey: token)
             decodeErrors += 1
@@ -174,7 +163,7 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
         guard frame.pointee.format == AV_PIX_FMT_YUV420P.rawValue, width > 0, height > 0 else { return nil }
         if pixelBufferPool == nil || poolSize != (width, height) {
             let attributes: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: MPEG2VideoDecoder.pixelFormat,
+                kCVPixelBufferPixelFormatTypeKey as String: VideoToolboxSample.pixelFormat,
                 kCVPixelBufferWidthKey as String: width,
                 kCVPixelBufferHeightKey as String: height,
                 kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -215,11 +204,4 @@ public final class FFmpegMPEG2VideoDecoder: VideoDecoding, @unchecked Sendable {
         }
         return status == kvImageNoError ? buffer : nil
     }
-}
-
-/// 復号に出したピクチャのメタデータ
-private struct PendingPicture {
-    let pts: Int64
-    let sequence: MPEG2Sequence
-    let picture: MPEG2PictureInfo
 }

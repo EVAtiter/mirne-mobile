@@ -5,7 +5,7 @@ import os
 /// 視聴ウィンドウの窓を受け持つ（標準の大きさに戻す：常に最前面：位置と大きさの保存と復元）。
 ///
 /// `AppEnvironment` が持ち、視聴ウィンドウが開いたときに NSWindow を受け取る。メニューからも届くように、
-/// 画面（ViewerView）ではなくここに置く。いまは ⌘0 のキー（ViewerView）だけが呼ぶ。
+/// 画面（ViewerView）ではなくここに置く。メニューと視聴の画面（キー・ボタン）の両方が呼ぶ。
 /// mirne の `ViewerWindowController.resetSize` に倣う。mirne は映像の横にサイドバーとツールバーがあるので、
 /// 映像の幅から窓の大きさを出すが、こちらは映像のほかの部分が無い（タイトルバーも映像に重ねている）ので、内容の大きさを当てるだけ
 @MainActor
@@ -55,11 +55,13 @@ final class ViewerWindowController {
         isAlwaysOnTop.toggle()
     }
 
-    /// 全画面を切り替える（表示のメニューの項目。F キーと右上のボタン・ダブルクリックは ViewerView が同じことをする）
-    func toggleFullScreen() {
-        guard let window else { return }
-        ViewerView.allowFullScreen(window)
-        window.toggleFullScreen(nil)
+    /// 全画面を切り替える（表示のメニュー・F キー・右上のボタン・ダブルクリック・Esc の全部がこれを呼ぶ）。
+    /// 窓は、画面が受け取った窓（渡されれば）・ここで受け取った窓・前面の窓の順に使う
+    func toggleFullScreen(_ received: NSWindow? = nil) {
+        guard let target = received ?? window ?? NSApp.keyWindow else { return }
+        ViewerView.allowFullScreen(target)
+        logger.info("全画面を頼んだ: collectionBehavior \(target.collectionBehavior.rawValue, privacy: .public)")
+        target.toggleFullScreen(nil)
     }
 
     /// 標準の大きさに戻せるか（窓が開いていて、全画面でない）
@@ -106,10 +108,8 @@ final class ViewerWindowController {
         let size = window.frameRect(forContentRect: CGRect(origin: .zero, size: ViewerLayout.defaultSize)).size
         let topLeft = CGPoint(x: window.frame.minX, y: window.frame.maxY)
         let origin = ViewerWindowPositioning.origin(keepingTopLeft: topLeft, size: size)
-        let anchor = (window.screen ?? NSScreen.primary())?.visibleFrame
-        let resolved = ViewerWindowPositioning.resolvedOrigin(origin, windowSize: size,
-                                                              visibleFrames: NSScreen.screens.map(\.visibleFrame),
-                                                              anchor: anchor) ?? origin
+        let resolved = ViewerWindowPositioning.resolvedOnScreens(origin, windowSize: size,
+                                                                 anchor: window.screen ?? NSScreen.primary())
         // AppKit に利用者が決めた大きさとして覚えさせる（setFrame だと、ほかの画面へ移したときに前に手で決めた大きさへ戻る）
         window.setFrameAsUserSize(CGRect(origin: resolved, size: size))
         logger.info("標準の大きさに戻した: \(size.width, privacy: .public)×\(size.height, privacy: .public)")

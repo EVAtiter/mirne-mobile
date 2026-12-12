@@ -243,7 +243,7 @@ public enum CaptionDecoder {
             // 時・分・秒・ミリ秒の BCD（HHMMSSmmm）
             let t = data[at..<at + 5].map { $0 }
             at += 5
-            func bcd(_ byte: UInt8) -> UInt64 { UInt64(byte >> 4) * 10 + UInt64(byte & 0x0F) }
+            func bcd(_ byte: UInt8) -> UInt64 { UInt64(BCD.uncheckedValue(byte)) }
             let millis = bcd(t[3]) * 10 + UInt64(t[4] >> 4)
             presentationTime = ((bcd(t[0]) * 60 + bcd(t[1])) * 60 + bcd(t[2])) * 1000 + millis
         }

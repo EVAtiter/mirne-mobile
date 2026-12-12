@@ -421,6 +421,13 @@ struct SchedulesModelTests {
         #expect(ScheduleTiming(schedule, now: schedule.end) == .ended)
     }
 
+    @Test("削除を出すのは録画中でない予約だけ（シートとメニューが同じ決まりを見る）")
+    func deletionByTiming() {
+        #expect(ScheduleTiming.upcoming.allowsDeletion)
+        #expect(!ScheduleTiming.recording.allowsDeletion)
+        #expect(ScheduleTiming.ended.allowsDeletion)
+    }
+
 }
 
 /// 作成の試験の局（2 つの TS に同じ serviceID の局を置き、取り違えないことも確かめる）

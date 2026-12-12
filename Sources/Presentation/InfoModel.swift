@@ -129,12 +129,14 @@ public final class InfoModel {
             recNg = .loading
         }
         let services = services
+        // 状態は見回りが最後に読んだ集約ステータスを使う（見回りが無い・まだ読めていなければ、ここで読む）
+        let latestStatus = liveStatus?.latestStatus
         // 読めた区画から出す。「状態」は録画中の番組を探すために録画の一覧を全部読むので遅く、ほかの区画を待たせない
         // （前は並べて読んでも出すのは順に待ったので、「録画の失敗」が「状態」を待っていた。2026-11-21）
         await withTaskGroup(of: InfoSectionResult.self) { group in
             group.addTask { .device(await Self.capture { try await Self.loadDevice(services) }) }
             group.addTask { .hdds(await Self.capture { try await Self.loadHDDs(services) }) }
-            group.addTask { .status(await Self.capture { try await Self.loadStatus(services) }) }
+            group.addTask { .status(await Self.capture { try await Self.loadStatus(services, latest: latestStatus) }) }
             group.addTask { .recNg(await Self.capture { try await services.deviceInfo.recNgList() }) }
             for await result in group {
                 switch result {
@@ -196,8 +198,9 @@ public final class InfoModel {
         return summaries
     }
 
-    nonisolated static func loadStatus(_ services: NasneServices) async throws -> StatusSummary {
-        let live = try await services.deviceInfo.liveStatus()
+    /// `latest` は見回りが最後に読んだ集約ステータス（無ければ nasne から読む）
+    nonisolated static func loadStatus(_ services: NasneServices, latest: LiveStatus? = nil) async throws -> StatusSummary {
+        let live = if let latest { latest } else { try await services.deviceInfo.liveStatus() }
         // 録画中は録画の一覧の recordingFlag で見る（DIDL は要らないので取らない）
         let recording = try await services.titles.titles(withMetadata: false).filter(\.isRecording).map(\.title)
         return StatusSummary(recordingTitles: recording, tuningStatus: live.tuningStatus,

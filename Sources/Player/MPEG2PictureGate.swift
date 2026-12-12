@@ -22,11 +22,15 @@ struct MPEG2PictureGate {
     /// 欠けたまま回したピクチャ
     private(set) var damagedPictures = 0
 
-    /// このピクチャを復号に回すなら true。`hasSequenceHeader` は同じ PES にシーケンスヘッダがあったか
+    /// このピクチャを復号に回すなら true。`hasSequenceHeader` は同じ PES にシーケンスヘッダがあったか。
+    /// 欠けたピクチャは、回すときだけ数える（捨てたものは数えない。H.264 と同じ。2026-12-12 に直した）
     mutating func admit(_ picture: MPEG2PictureInfo, hasSequenceHeader: Bool, damaged: Bool) -> Bool {
-        if damaged {
-            damagedPictures += 1
-        }
+        let admitted = decide(picture, hasSequenceHeader: hasSequenceHeader)
+        if admitted, damaged { damagedPictures += 1 }
+        return admitted
+    }
+
+    private mutating func decide(_ picture: MPEG2PictureInfo, hasSequenceHeader: Bool) -> Bool {
         switch (state, picture.codingType) {
         case (.waitingForIntra, .intra) where hasSequenceHeader:
             state = .afterIntra

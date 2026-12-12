@@ -25,34 +25,32 @@ public struct KeychainSecretStore: SecretStore {
         self.service = service
     }
 
-    private func query(_ account: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account,
-         kSecUseDataProtectionKeychain: false, kSecAttrSynchronizable: false]
-    }
+    /// 読み書きは DTCP-IP の資格情報と同じ部品（`KeychainGenericPassword`）
+    private var keychain: KeychainGenericPassword { KeychainGenericPassword(service: service) }
 
     public func read(account: String) throws -> String? {
-        var query = query(account)
-        query[kSecReturnData] = true
-        query[kSecMatchLimit] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw Self.error(status, "read") }
-        return String(decoding: data, as: UTF8.self)
+        do {
+            return try keychain.read(account: account).map { String(decoding: $0, as: UTF8.self) }
+        } catch {
+            throw Self.error(error.status, error.operation)
+        }
     }
 
     public func write(_ value: String, account: String) throws {
         try delete(account: account)
-        var query = query(account)
-        query[kSecValueData] = Data(value.utf8)
-        query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let status = SecItemAdd(query as CFDictionary, nil)
-        guard status == errSecSuccess else { throw Self.error(status, "write") }
+        do {
+            try keychain.add(Data(value.utf8), account: account)
+        } catch {
+            throw Self.error(error.status, error.operation)
+        }
     }
 
     public func delete(account: String) throws {
-        let status = SecItemDelete(query(account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.error(status, "delete") }
+        do {
+            try keychain.delete(account: account)
+        } catch {
+            throw Self.error(error.status, error.operation)
+        }
     }
 
     private static func error(_ status: OSStatus, _ operation: String) -> NasneError {
@@ -92,7 +90,7 @@ public struct StoredNasne: Sendable, Equatable {
 
 extension RegisteredNasne {
     /// 登録を見分ける鍵（記述の UDN。UDN の無い機器はアドレス。探し直しも UDN で行う）
-    public var storageKey: String { udn.isEmpty ? host : udn }
+    public var storageKey: String { NasneIdentity.key(udn: udn, host: host) }
 }
 
 /// 保存した登録の一覧と、選んでいる台
@@ -223,9 +221,7 @@ public struct FileRegistrationStore: RegistrationStore {
 
     /// 既定の保存先（`~/Library/Application Support/mirne-mobile/registration.json`。番組表の保存先と同じフォルダー）
     public static func standard() -> FileRegistrationStore {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return FileRegistrationStore(fileURL: base.appendingPathComponent("mirne-mobile").appendingPathComponent(fileName),
-                                     secrets: KeychainSecretStore())
+        FileRegistrationStore(fileURL: AppFiles.url(fileName), secrets: KeychainSecretStore())
     }
 
     /// 台の MAC アドレスの account
@@ -345,4 +341,9 @@ public struct FileRegistrationStore: RegistrationStore {
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
     }
+}
+
+/// 台を見分ける鍵（UDN。無ければアドレス）。登録の保存と、見つけた台の並びで共通
+public enum NasneIdentity {
+    public static func key(udn: String, host: String) -> String { udn.isEmpty ? host : udn }
 }

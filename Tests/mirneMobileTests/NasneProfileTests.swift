@@ -12,6 +12,7 @@ struct NasneProfileTests {
         #""urn:schemas-(xsrs|s-bras|upnp-org:service)"#,
         #"\b(64210|64220|64230|58888|58890)\b"#,
         #""0/video/"#,
+        #"pvr\?id="#,
         #""(Browse|Elements|RecordScheduleID|TitleID|ObjectID|BrowseFlag|BrowseDirectChildren|StartingIndex|RequestedCount|SortCriteria|SearchCriteria|SI_PROGRAMID|DTTB|USBHDD|X-DTVToken|application/binary)""#,
     ]
 

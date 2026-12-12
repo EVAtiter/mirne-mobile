@@ -65,11 +65,9 @@ public final class SchedulesModel {
         return schedules.value?.first { $0.id == selectedID }
     }
 
-    /// 局名（引けなければ serviceID の 16 進）。予約の放送の種類のチャンネル一覧から serviceID で引く（局名の無い項目は使わない）
+    /// 局名（引けなければ serviceID の 16 進）。地上・BS・CS の局の一覧から引く（`ServiceName.lookup`）
     public func channelName(_ channel: ScheduleChannel) -> String {
-        let list = catalogs.first { $0.broadcastingType == channel.broadcastingType }?.channels.value
-        let named = list?.last { $0.serviceID == channel.serviceID && !$0.serviceName.isEmpty }
-        return named?.serviceName ?? "サービス \(channel.serviceIDHex)"
+        ServiceName.lookup(channel, in: catalogs.flatMap { $0.channels.value ?? [] }) ?? "サービス \(channel.serviceIDHex)"
     }
 
     /// 読み込み直す（選んでいた予約は、まだあれば選んだまま）。局名は読めていなければ一緒に読む
@@ -163,6 +161,10 @@ public enum ScheduleTiming: Sendable, Equatable {
             self = .upcoming
         }
     }
+
+    /// 削除を出すか。録画中の予約は削除を出さず、録画を止めるボタンを出す（録画中の予約に削除〔SOAP〕を送ったときの振る舞いは測っていない）。
+    /// 予約のシート・Mac のメニュー（⌘⌫）・その頼みを受ける側の全部がこれを見る
+    public var allowsDeletion: Bool { self != .recording }
 }
 
 extension Channel {
@@ -178,8 +180,7 @@ public enum ScheduleCreationDefaults {
 
     /// 開始の既定：今の次の正時（20:41 なら 21:00、21:00 ちょうどなら 22:00。nasne の時刻帯で数える）
     public static func start(after now: Date) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = NasneDateTime.timeZone
+        let calendar = NasneDateTime.calendar
         let hour = calendar.dateInterval(of: .hour, for: now)?.start ?? now
         return calendar.date(byAdding: .hour, value: 1, to: hour) ?? now
     }
@@ -286,7 +287,8 @@ public final class ScheduleCreationModel {
 
     private let service: any ScheduleService
     private let now: @Sendable () -> Date
-    /// 録画先を決める（送る直前に読む。外付けがつながっていれば外付け。既定は内蔵）
+    /// 録画先を決める（送る直前に読む。外付けがつながっていれば外付け）。予約先の台（`targets`）が無いときだけ使う。
+    /// 既定の `{ .internalHDD }` は試験のためのもので、アプリは必ず `RecordDestination.resolver(for:)` を渡す
     private let destination: @Sendable () async -> RecordDestination
     /// 送る直前に決めた録画先（重なる予約の確かめと作成で同じ値を送る）
     private var resolvedDestination = RecordDestination.internalHDD
@@ -351,7 +353,7 @@ public final class ScheduleCreationModel {
     /// 秒を切り捨てた開始（番組の予約は番組の開始のまま）
     var startMinute: Date {
         if let program { return program.start }
-        return Date(timeIntervalSince1970: (start.timeIntervalSince1970 / 60).rounded(.down) * 60)
+        return MinuteBoundary.floor(start)
     }
 
     /// 終わり（表示用）
@@ -442,7 +444,7 @@ public final class ScheduleCreationModel {
             phase = .created(try await targetService.create(draft))
         } catch {
             // 届かなかった・応答が読めなかったときは、nasne に届いて作られていることがある
-            let unknown = (error as? NasneError).map { $0.category == .unreachable || $0.category == .parse } ?? true
+            let unknown = ScheduleWriteOutcome.mayHaveApplied(error)
             phase = .failed(ErrorText.present(error), mayHaveCreated: unknown)
         }
     }
@@ -512,7 +514,7 @@ public final class ScheduleEditModel {
                                                     desiredQualityMode: qualityChanged ? qualityMode : nil,
                                                     recordDestinationID: original.recordDestinationID))
         } catch {
-            let unknown = (error as? NasneError).map { $0.category == .unreachable || $0.category == .parse } ?? true
+            let unknown = ScheduleWriteOutcome.mayHaveApplied(error)
             phase = .failed(ErrorText.present(error), mayHaveChanged: unknown)
             return
         }
@@ -576,5 +578,13 @@ public enum ChannelMenuLabel {
             return channel.remoteControlKey.map { "\($0)  \(channel.serviceName)" } ?? channel.serviceName
         }
         return "\(channel.channelNumber)  \(channel.serviceName)"
+    }
+}
+
+/// 予約を作る・変える頼みが失敗したときの見立て（作るときと変えるときで共通）
+enum ScheduleWriteOutcome {
+    /// 届かなかった・応答が読めなかったときは、nasne に届いて作られた・変わったかもしれない
+    static func mayHaveApplied(_ error: Error) -> Bool {
+        (error as? NasneError).map { $0.category == .unreachable || $0.category == .parse } ?? true
     }
 }

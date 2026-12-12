@@ -55,7 +55,7 @@ public struct ProgramSearchIndex: Sendable {
         var entries: [Entry] = []
         for (order, source) in sources.enumerated() {
             for event in source.events {
-                let folded = Self.fold(event.title) + Self.fieldSeparator + Self.fold(event.text)
+                let folded = SearchText.fold(event.title) + Self.fieldSeparator + SearchText.fold(event.text)
                 entries.append(Entry(order: order, result: Result(channel: source.channel, event: event), folded: folded))
             }
         }
@@ -71,16 +71,10 @@ public struct ProgramSearchIndex: Sendable {
 
     /// `query` を番組名か短い説明に含む、`now` の時点で終わっていない番組。`genre` を渡すと、それが真を返す番組だけにする
     public func results(for query: String, now: Date, genre: ((ProgramGenre?) -> Bool)? = nil) -> [Result] {
-        let word = Self.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !word.isEmpty else { return [] }
+        guard let word = SearchText.word(query) else { return [] }
         return entries.lazy
             .filter { Self.isUpcoming($0.result.event, now: now) && $0.folded.range(of: word, options: .literal) != nil && (genre?($0.result.event.genre) ?? true) }
             .map(\.result)
-    }
-
-    /// 比べやすい形（大文字と小文字・全角と半角をそろえる）
-    static func fold(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
     }
 
     /// 番組名と短い説明のつなぎ（語が番組名の終わりと説明の始まりをまたいで当たらないよう、放送の文字に出ない字を挟む）

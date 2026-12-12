@@ -20,7 +20,7 @@ public final class ChannelLogoModel {
     public private(set) var revision = 0
 
     /// 取る放送の種類（地上・BS・CS）
-    public static let bands = [BroadcastingType.terrestrial, BroadcastingType.bs, BroadcastingType.cs]
+    public static let bands = BroadcastingType.all
 
     private let source: (any ProgramGuideService)?
     private let store: EPGStore?

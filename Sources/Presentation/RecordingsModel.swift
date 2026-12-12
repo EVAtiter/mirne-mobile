@@ -72,6 +72,8 @@ public final class RecordingsModel {
     private let services: NasneServices
     /// 局の一覧（ほかの画面と共通。並べ替えの局の順に使う）
     private let channelCatalog: ChannelCatalog
+    /// 衛星（BS・CS）の局の一覧（ほかの画面と共通。新しい録画の局名を引くのに使う。読むのは衛星の番組表のモデル）
+    private let satelliteCatalogs: [ChannelCatalog]
     private let library: LibraryStore?
     /// 視聴の状態（無ければ nasne の値だけで決める）
     private let viewing: ViewingRecorder?
@@ -82,11 +84,13 @@ public final class RecordingsModel {
     /// 読み直すかの判断（前に一覧を読んだときの世代と時刻）
     @ObservationIgnored private var tracker = ListRefreshTracker(fallbackInterval: RecordingsRefresh.fallbackInterval)
 
-    /// `channels` は、ほかの画面と共通の局の一覧（無ければこのモデルだけのものを作る。試験）
-    public init(services: NasneServices, channels: ChannelCatalog? = nil, library: LibraryStore? = nil, viewing: ViewingRecorder? = nil,
+    /// `channels` は、ほかの画面と共通の局の一覧（無ければこのモデルだけのものを作る。試験）。`satelliteChannels` は衛星の局の一覧（BS・CS の順）
+    public init(services: NasneServices, channels: ChannelCatalog? = nil, satelliteChannels: [ChannelCatalog] = [],
+                library: LibraryStore? = nil, viewing: ViewingRecorder? = nil,
                 liveStatus: LiveStatusMonitor? = nil, defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }) {
         self.services = services
         channelCatalog = channels ?? ChannelCatalog(deviceInfo: services.deviceInfo)
+        satelliteCatalogs = satelliteChannels
         self.library = library
         self.viewing = viewing
         self.liveStatus = liveStatus
@@ -124,6 +128,12 @@ public final class RecordingsModel {
     /// 録画を再生させてよいか（この起動で nasne から一覧を取り直した後だけ）
     public var canPlay: Bool { titles.value != nil && !isShowingSavedList && !isOffline }
 
+    /// その録画の再生のボタンか、押せない理由（カード・行のダブルクリック・Return・Mac のファイルのメニューの全部がこれを使う）
+    public func playPanel(for title: RecordedTitle?, isStarting: Bool) -> RecordingPlayPanel {
+        RecordingPlayPanel.make(title: title, state: title.map { viewingState(of: $0) } ?? .unwatched,
+                                canPlay: canPlay, isStarting: isStarting, isRefreshing: isRefreshing, isOffline: isOffline)
+    }
+
     /// nasne に届かないか（つながっていない間は再生・削除・保護をさせない。2026-11-24）
     public var isOffline: Bool { !liveStatus.allowsNasneRequests }
 
@@ -158,7 +168,7 @@ public final class RecordingsModel {
 
     /// 絞り込みに当てはまるか
     private func matches(_ title: RecordedTitle) -> Bool {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let word = SearchText.word(searchText)
         let state = viewingFilter == .all ? nil : viewingState(of: title)
         let viewingMatches = switch viewingFilter {
         case .all: true
@@ -166,8 +176,7 @@ public final class RecordingsModel {
         case .interrupted: state?.resumeSeconds != nil
         }
         return viewingMatches
-            && (query.isEmpty || title.title.localizedCaseInsensitiveContains(query)
-                || (title.channelName?.localizedCaseInsensitiveContains(query) ?? false))
+            && (word.map { SearchText.contains(title.title, word: $0) || SearchText.contains(title.channelName ?? "", word: $0) } ?? true)
     }
 
     /// 並べ替えの順で `lhs` が先か
@@ -258,7 +267,7 @@ public final class RecordingsModel {
         do {
             let listed = try await listing.value
             let merged = RecordingListMerge.merge(shown: titles.value ?? [], listed: listed,
-                                                  channels: channelCatalog.channels.value ?? [])
+                                                  channels: ([channelCatalog] + satelliteCatalogs).flatMap { $0.channels.value ?? [] })
             var list = merged.titles
             needsFullMetadata = merged.needsMetadata.count > Self.metadataByItemLimit
             if !needsFullMetadata {
@@ -398,7 +407,7 @@ public final class RecordingsModel {
 /// 録画一覧の突き合わせ（2 段の取り直し。純粋な関数で、試験する）
 public enum RecordingListMerge {
     /// 1 段目：録画一覧（xsrs だけ）を、出している一覧と突き合わせる。並びは録画一覧のまま。
-    /// 前からある録画（ID と録り始めの日時が同じ）は番組の情報から入る項目を引き継ぐ。新しい録画は局名を番組表の局の一覧から引く。
+    /// 前からある録画（ID と録り始めの日時が同じ）は番組の情報から入る項目を引き継ぐ。新しい録画は局名を局の一覧（地上・BS・CS）から引く（`ServiceName.lookup`）。
     /// 番組の情報を補う録画（新しい録画と、前から再生の在りかが無かった録画）の ID も返す
     public static func merge(shown: [RecordedTitle], listed: [RecordedTitle], channels: [Channel])
         -> (titles: [RecordedTitle], needsMetadata: [RecordedTitle.ID]) {
@@ -412,9 +421,7 @@ public enum RecordingListMerge {
             needsMetadata.append(title.id)
             var added = title
             if let channel = title.channel {
-                added.channelName = channels.first {
-                    $0.serviceID == channel.serviceID && $0.broadcastingType == channel.broadcastingType
-                }?.serviceName
+                added.channelName = ServiceName.lookup(channel, in: channels)
             }
             return added
         }
@@ -431,6 +438,27 @@ public enum RecordingListMerge {
             return title.keepingMetadata(of: fresh)
         }
         return updated + full.filter { !shownIDs.contains($0.id) }
+    }
+}
+
+/// 録画の一覧の操作（削除・保護）を今は押せない、録画によらない理由。見る順も削除と保護で同じ
+/// （前は 2 つの関数に同じ並びを写していた。2026-12-12 にまとめた。文言は操作ごとに違うので、それぞれの `Blocker` が持つ）
+enum RecordingOperationBusy {
+    case offline
+    case savedList
+    case deleting
+    case protecting
+    case refreshing
+
+    /// 当てはまる最初の理由（届かない → 保存した一覧 → 削除中 → 保護の切り替え中 → 取り直し中）。無ければ nil
+    static func first(isShowingSavedList: Bool, isDeleting: Bool, isProtecting: Bool, isRefreshing: Bool,
+                      isOffline: Bool) -> Self? {
+        if isOffline { return .offline }
+        if isShowingSavedList { return .savedList }
+        if isDeleting { return .deleting }
+        if isProtecting { return .protecting }
+        if isRefreshing { return .refreshing }
+        return nil
     }
 }
 
@@ -468,12 +496,15 @@ public enum RecordingDeletion {
                                isProtecting: Bool = false, isRefreshing: Bool = false, isOffline: Bool = false) -> Blocker? {
         if title.isProtected { return .protected }
         if title.isRecording { return .recording }
-        if isOffline { return .offline }
-        if isShowingSavedList { return .savedList }
-        if isDeleting { return .deleting }
-        if isProtecting { return .protecting }
-        if isRefreshing { return .refreshing }
-        return nil
+        switch RecordingOperationBusy.first(isShowingSavedList: isShowingSavedList, isDeleting: isDeleting,
+                                            isProtecting: isProtecting, isRefreshing: isRefreshing, isOffline: isOffline) {
+        case .offline: return .offline
+        case .savedList: return .savedList
+        case .deleting: return .deleting
+        case .protecting: return .protecting
+        case .refreshing: return .refreshing
+        case nil: return nil
+        }
     }
 
     /// nasne が受け付けたのに、読み直した一覧に残っているとき
@@ -518,12 +549,15 @@ public enum RecordingProtection {
     public static func blocker(_ title: RecordedTitle, isShowingSavedList: Bool, isDeleting: Bool = false,
                                isProtecting: Bool = false, isRefreshing: Bool = false, isOffline: Bool = false) -> Blocker? {
         if title.isRecording { return .recording }
-        if isOffline { return .offline }
-        if isShowingSavedList { return .savedList }
-        if isDeleting { return .deleting }
-        if isProtecting { return .protecting }
-        if isRefreshing { return .refreshing }
-        return nil
+        switch RecordingOperationBusy.first(isShowingSavedList: isShowingSavedList, isDeleting: isDeleting,
+                                            isProtecting: isProtecting, isRefreshing: isRefreshing, isOffline: isOffline) {
+        case .offline: return .offline
+        case .savedList: return .savedList
+        case .deleting: return .deleting
+        case .protecting: return .protecting
+        case .refreshing: return .refreshing
+        case nil: return nil
+        }
     }
 
     /// nasne が受け付けたのに、読み直した一覧で保護の印が変わっていないとき
@@ -561,10 +595,9 @@ public enum RecordingFormat {
         return "\(seconds) 秒"
     }
 
-    /// 途中まで見た録画の残り（秒。途中まででない・長さが分からなければ nil）
+    /// 途中まで見た録画の残り（秒。途中まででない・長さが分からなければ nil）。計算は再生中の棒と同じ（`RecordingPlaybackProgress`）
     public static func remainingSeconds(_ state: ViewingState, duration: Int?) -> Int? {
-        guard let position = state.resumeSeconds, let duration else { return nil }
-        return max(0, duration - Int(position.rounded()))
+        RecordingPlaybackProgress.values(position: state.resumeSeconds, duration: duration.map(Double.init))?.remaining
     }
 
     /// 視聴の状態の表記（詳細）：「未再生」「見終わった」「途中まで（12 分・残り 25 分）」

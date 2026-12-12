@@ -11,8 +11,6 @@ import Foundation
 actor DTCPKeySource {
     /// 生きているセッションで鍵を待つ上限
     static let liveSessionWait: Duration = .seconds(15)
-    /// 認証し直した後、最初の鍵を待つ上限
-    static let reauthenticatedFirstKeyWait: Duration = .seconds(20)
 
     private var session: any AKEKeySession
     private let reauthenticate: @Sendable () async throws -> any AKEKeySession
@@ -39,7 +37,7 @@ actor DTCPKeySource {
         } catch is AKEConnectionClosed {
             diagnostics(.playback, "the AKE session ended without label \(label); re-authenticating")
             let fresh = try await reauthenticateOnce()
-            let firstLabel = try await fresh.waitFirstExchangeKey(timeout: Self.reauthenticatedFirstKeyWait)
+            let firstLabel = try await fresh.waitFirstExchangeKey(timeout: AKETiming.firstExchangeKey)   // 上限は初めの認証と同じ
             guard let key = await fresh.key(for: label) else {
                 throw DTCPError.parse("dtcp:ake", "the exchange key label still does not match after "
                     + "re-authentication (wanted \(label), got \(firstLabel))")

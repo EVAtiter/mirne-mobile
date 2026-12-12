@@ -1,7 +1,7 @@
 import Observation
 import SwiftUI
 
-// 一覧で選んだ行の情報を、窓の中の一覧の右寄りに、選んだ行の高さで重ねるカード（録画と予約の画面で使う）。
+// 一覧で選んだ行の情報を、窓の中の一覧の右寄りに、選んだ行の高さで重ねるカード（録画の画面で使う）。
 //
 // 前は一覧の右（iPad の縦向きは下）に区切った情報の欄を置いていたが、カードを重ねる形にして一覧を窓の幅いっぱいにした。
 // 試作で決めたこと：
@@ -95,6 +95,11 @@ enum SelectionCardLayout {
     static let spacing: CGFloat = 10
     /// 一覧が低くても、中身のスクロールに残す最小の高さ
     static let minimumScrollHeight: CGFloat = 80
+
+    /// カードの幅（決まった幅か、左右の余白を除いた幅の狭いほう。置き方と描き方で共通）
+    static func cardWidth(available: CGFloat) -> CGFloat {
+        min(width, available - 2 * trailingInset)
+    }
 }
 
 /// 一覧に重ねるカード。`id` の行の高さに置く。行が見えていなければ出さない
@@ -114,7 +119,7 @@ struct SelectionCardOverlay<ID: Hashable, Card: View>: View {
                 // 高さは中身に合わせる（maxHeight の枠で包むと、中身によらずその高さまで広がり、
                 // 大きな板の真ん中に情報が出た）。使える高さは環境で渡し、中身の側でスクロールの高さを抑える
                 card(id)
-                    .frame(width: min(SelectionCardLayout.width, geo.size.width - 2 * SelectionCardLayout.trailingInset))
+                    .frame(width: SelectionCardLayout.cardWidth(available: geo.size.width))
                     .environment(\.selectionCardMaxHeight, geo.size.height - 2 * SelectionCardLayout.verticalInset)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: SelectionCardLayout.cornerRadius))
                     .overlay(RoundedRectangle(cornerRadius: SelectionCardLayout.cornerRadius).strokeBorder(.separator))
@@ -168,7 +173,7 @@ enum SelectionCardSheetLayout {
 extension SelectionCardOverlay {
     /// 置いたカードの枠（窓の座標）
     func cardRect(origin: CGPoint, size: CGSize, top: CGFloat) -> CGRect {
-        let width = min(SelectionCardLayout.width, size.width - 2 * SelectionCardLayout.trailingInset)
+        let width = SelectionCardLayout.cardWidth(available: size.width)
         return CGRect(x: origin.x + size.width - SelectionCardLayout.trailingInset - width, y: origin.y + top,
                       width: width, height: cardHeight)
     }

@@ -154,7 +154,7 @@ struct MainBarSwitcherRow<Leading: View, Trailing: View>: View {
             HStack(spacing: ScreenActionBarLayout.spacing) {
                 leading()
                 Spacer(minLength: 0)
-                MainTabBar(selection: selection, inline: true, showsTitles: false)
+                MainTabBar(selection: selection, showsTitles: false)
                 Spacer(minLength: 0)
                 trailing(false)
             }
@@ -164,7 +164,7 @@ struct MainBarSwitcherRow<Leading: View, Trailing: View>: View {
     private func row(showsStatus: Bool, showsTitles: Bool) -> some View {
         CenteredRow(spacing: ScreenActionBarLayout.spacing) {
             leading()
-            MainTabBar(selection: selection, inline: true, showsTitles: showsTitles)
+            MainTabBar(selection: selection, showsTitles: showsTitles)
             trailing(showsStatus)
         }
     }
@@ -280,9 +280,10 @@ private struct BarRowHeightProbe: View {
     var body: some View {
         ZStack {
             BarSearchFieldChrome { TextField("番組名・局名", text: .constant("")).textFieldStyle(.plain) }
+            // ボタンの名前と絵は本物と同じ部品。器は両 OS とも ControlGroup のまま（iOS の本物はふつうのボタンを並べるが、
+            // 見本を替えると帯の高さが変わりうるので、実機で確かめるまで替えない）
             ControlGroup {
-                Button("前の日", systemImage: "chevron.left") {}
-                Button("次の日", systemImage: "chevron.right") {}
+                GuideDayStepButtons(canGoBack: true, canGoForward: true, move: { _ in })
             }
             .labelStyle(.iconOnly)
             .fixedSize()

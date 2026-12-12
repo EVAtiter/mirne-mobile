@@ -23,6 +23,8 @@ final class AppEnvironment {
     private(set) var liveStatus: LiveStatusMonitor?
     /// nasne に届くか（メニューの項目を押せるかに使う。登録する前・確かめている間は偽）
     var isNasneOnline: Bool { liveStatus?.isOnline == true }
+    /// 「ライブで見る」（前に見た局）を押せるか。メニュー・iPad のキーボード・各画面の帯のボタンの全部がこれを見る
+    var canWatchLive: Bool { live != nil && isNasneOnline }
     /// 局の一覧（録画・予約・番組表・ライブの画面で共通。services と一緒に作り、一緒に捨てる）
     private(set) var channels: ChannelCatalog?
     /// 番組表の取り直しと番組表（登録した nasne ごと。登録するまで・番組表を開けなかったときは nil）
@@ -181,7 +183,7 @@ final class AppEnvironment {
             let name = names[entry.key] ?? entry.registration.friendlyName
             if entry.key == currentKey {
                 return ScheduleTarget(id: entry.key, name: name, service: services.schedules,
-                                      destination: { [deviceInfo = services.deviceInfo] in await RecordDestination.preferred(from: deviceInfo) },
+                                      destination: RecordDestination.resolver(for: services.deviceInfo),
                                       receives: nil)
             }
             guard let other = try? NasneServices.live(registration: entry.registration, device: entry.device, client: client) else {
@@ -189,7 +191,7 @@ final class AppEnvironment {
             }
             let deviceInfo = other.deviceInfo
             return ScheduleTarget(id: entry.key, name: name, service: other.schedules,
-                                  destination: { await RecordDestination.preferred(from: deviceInfo) },
+                                  destination: RecordDestination.resolver(for: deviceInfo),
                                   receives: { channel in
                                       try await deviceInfo.channels(broadcastingType: channel.broadcastingType)
                                           .contains { $0.scheduleKey == channel.scheduleKey }
@@ -282,7 +284,7 @@ final class AppEnvironment {
             await channels.load()
             return channels.channels.value.map { list in
                 Set(list.filter(\.requestsSatelliteProgramGuide)
-                    .map { EPGStore.ServiceKey(networkID: $0.networkID, transportStreamID: $0.transportStreamID, serviceID: $0.serviceID) })
+                    .map(\.guideServiceKey))
             }
         }
     }
@@ -440,7 +442,7 @@ final class AppEnvironment {
     /// 一覧の下の欄のボタン：視聴ウィンドウで再生している録画なら、別の画質は切り替え・同じ画質は何もしない
     /// （呼び出し側が窓を前に出す）。ほかの録画と「最初から」は新しく再生する
     func playFromList(_ title: RecordedTitle, _ action: RecordingPlayAction) {
-        if !action.startsOver, nowPlaying == .recording(titleID: title.id), Self.isActive(playback.state) {
+        if !action.startsOver, nowPlaying == .recording(titleID: title.id), playback.state.isActive {
             if action.resource != playback.currentResource { switchQuality(to: action.resource) }
             return
         }
@@ -466,21 +468,28 @@ final class AppEnvironment {
 
     /// Q キー：次の画質へ
     func cycleQuality() {
-        guard let next = PlaybackQuality.next(after: playback.currentResource, in: qualityChoices) else { return }
+        guard canChangeQuality,
+              let next = PlaybackQuality.next(after: playback.currentResource, in: qualityChoices) else { return }
         switchQuality(to: next)
+    }
+
+    /// 画質を替えられるか（選べる画質が 2 つ以上で、始めている途中でない）。Q キー・メニュー・画質のメニューの全部がこれを見る
+    var canChangeQuality: Bool { qualityChoices.count > 1 && !playback.state.isStarting }
+
+    /// 一時停止・再開（ライブは止める・今の放送から見直す）。スペース・メニュー・操作部のボタンの全部がこれを呼ぶ
+    func togglePause() {
+        playback.state == .paused ? playback.resume() : playback.pause()
+    }
+
+    /// 音量を 1 段上げる・下げる（⌘↑↓・メニュー）
+    func stepVolume(up: Bool) {
+        let step = up ? ViewerVolumeStep.increment : -ViewerVolumeStep.increment
+        playback.volume = min(1, max(0, playback.volume + step))
     }
 
     /// ライブを始めるときの画質（設定。未設定なら DR）
     static var defaultLiveQuality: LiveQuality {
         LiveQuality.saved(UserDefaults.standard.string(forKey: LiveSettingsKey.defaultQuality))
-    }
-
-    /// 再生が続いているか（始めている・再生している・止めている・待っている）
-    private static func isActive(_ state: PlaybackState) -> Bool {
-        switch state {
-        case .starting, .playing, .paused, .waiting: true
-        case .idle, .ended, .failed: false
-        }
     }
 
     // MARK: - ライブ
@@ -524,7 +533,7 @@ final class AppEnvironment {
         guard let live else { return }
         guard station.resource != nil,
               let resource = station.resource(preferring: liveQualityOverride ?? Self.defaultLiveQuality.rawValue) else {
-            liveStartError = ErrorPresentation(title: "この局はライブで見られません", message: station.unavailableReason ?? LiveText.noResource)
+            liveStartError = ErrorPresentation(title: LiveText.unavailableTitle, message: station.unavailableReason ?? LiveText.noResource)
             return
         }
         if playback.kind == .recording { playback.recordCheckpoint(.left) }
@@ -543,9 +552,11 @@ final class AppEnvironment {
         recordingStation = LiveLineup.recordingStation(titles, in: live.stations(showsSubchannels: true))
     }
 
-    /// B-CAS カードが入っているかを読み直す（ライブが時間内に映らなかったとき）。読めない・分からないときは偽のまま
+    /// B-CAS カードが入っているかを確かめる（ライブが時間内に映らなかったとき）。見回りが最後に読んだ集約ステータスを使い、
+    /// 無ければ nasne から読む。読めない・分からないときは偽のまま
     func refreshBCASCardStatus() async {
-        let status = try? await services?.deviceInfo.liveStatus()
+        let latest = liveStatus?.latestStatus
+        let status = if let latest { latest } else { try? await services?.deviceInfo.liveStatus() }
         let inserted = status?.isBCASCardInserted
         bcasCardMissing = inserted == false
         Logger(subsystem: AppLog.subsystem, category: "live")
@@ -556,6 +567,17 @@ final class AppEnvironment {
     var recordingStopper: RecordingStopper? {
         guard let services, let service = services.recordingStop else { return nil }
         return RecordingStopper(schedules: services.schedules, service: service)
+    }
+
+    /// 録画を止める（番組表・予約・録画の 3 つの入口で共通。2026-12-12 にまとめた）。
+    /// 止められなかったら知らせの帯に出す。止めた後（止められなくても）、予約と録画の両方の一覧を読み直す
+    func stopRecording(_ target: RecordingStopTarget) async {
+        guard let stopper = recordingStopper else { return }
+        if let error = await stopper.stop(target) {
+            notices.post(.error(id: "recording.stop", error, prefix: RecordingStop.noticePrefix))
+        }
+        await mainCommands.schedules?.reload()
+        await mainCommands.recordings?.reload()
     }
 
     /// 録画中の局へ切り替える（ライブの配信が録画のために断られたときのボタン）
@@ -576,17 +598,25 @@ final class AppEnvironment {
 
     /// 数字キー：リモコンキーの局へ（地上の局を見ているときだけ。BS を見ているときは効かない）
     func selectLive(remoteKey number: Int) {
-        guard let live, case .live(let current) = nowPlaying,
-              (live.station(current)?.channel.broadcastingType ?? BroadcastingType.terrestrial) == BroadcastingType.terrestrial,
-              let station = LiveLineup.station(remoteKey: number,
-                                               in: live.stations(showsSubchannels: Self.showsSubchannels, broadcastingType: BroadcastingType.terrestrial))
-        else { return }
+        guard let station = liveStation(remoteKey: number) else { return }
         playLive(station)
+    }
+
+    /// 数字キーで替わる先の局（地上の局を見ているときだけ・地上の局から。それ以外は nil）。
+    /// 数字キー（`selectLive`）と、Mac の「局を選ぶ」のメニューの名前・押せるかの両方がこれを見る
+    func liveStation(remoteKey number: Int) -> LiveStation? {
+        guard let live, case .live(let current) = nowPlaying,
+              (live.station(current)?.channel.broadcastingType ?? BroadcastingType.terrestrial) == BroadcastingType.terrestrial
+        else { return nil }
+        return LiveLineup.station(remoteKey: number,
+                                  in: live.stations(showsSubchannels: Self.showsSubchannels, broadcastingType: BroadcastingType.terrestrial))
     }
 
     /// 録画を消す前に、その録画を再生していれば止める。止めどころは記録しない（消す録画なので）。視聴ウィンドウは開いたまま
     func stopIfPlaying(titleID: String) {
         guard nowPlaying == .recording(titleID: titleID) else { return }
+        // 視聴の記録から先に外す（`stop()` は止めどころを記録するので、外さないと消す録画の止めどころが残り、nasne へ再開位置も書き戻す）
+        viewing?.end()
         playback.stop()
         nowPlaying = nil
         currentTitle = nil
@@ -625,12 +655,12 @@ final class AppEnvironment {
 
     /// 番組表にサブチャンネルも並べるか（ライブの局の並びも従う。2026-11-20 に決めた）
     static var showsSubchannels: Bool {
-        UserDefaults.standard.bool(forKey: GuideSettingsKey.showsSubchannels)
+        GuideSettingsKey.savedShowsSubchannels
     }
 
     private func presentLiveStartError(_ live: LiveModel, reason: String? = nil) {
         if let reason {
-            liveStartError = ErrorPresentation(title: "この局はライブで見られません", message: reason)
+            liveStartError = ErrorPresentation(title: LiveText.unavailableTitle, message: reason)
         } else if case .failed(let error) = live.channels {
             liveStartError = error
         } else if case .failed(let error) = live.liveChannels {

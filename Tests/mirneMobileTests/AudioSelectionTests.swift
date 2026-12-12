@@ -22,28 +22,6 @@ struct AudioSelectionTests {
         #expect(AudioTrack.resolve(second, in: []) == nil)
     }
 
-    @Test("音声 ES が 2 本なら交互に回り、1 本のステレオなら切り替えるものが無い")
-    func cyclesTracks() {
-        let status = AudioStatus(tracks: [main, second], selected: main, layout: .stereo)
-        #expect(status.nextChoice(after: .main) == AudioChoice(track: second, dualMono: .main))
-        let onSecond = AudioStatus(tracks: [main, second], selected: second, layout: .surround51)
-        #expect(onSecond.nextChoice(after: .main) == AudioChoice(track: main, dualMono: .main))
-        #expect(AudioStatus(tracks: [main], selected: main, layout: .stereo).nextChoice(after: .main) == nil)
-        #expect(AudioStatus().nextChoice(after: .main) == nil)
-    }
-
-    @Test("二重音声は主 → 副 → 主+副 → 主と回り、ほかの ES があればその後に移る")
-    func cyclesDualMono() {
-        let single = AudioStatus(tracks: [main], selected: main, layout: .dualMono)
-        #expect(single.nextChoice(after: .main) == AudioChoice(track: main, dualMono: .sub))
-        #expect(single.nextChoice(after: .sub) == AudioChoice(track: main, dualMono: .both))
-        #expect(single.nextChoice(after: .both) == AudioChoice(track: main, dualMono: .main))
-
-        let withSecond = AudioStatus(tracks: [main, second], selected: main, layout: .dualMono)
-        #expect(withSecond.nextChoice(after: .sub) == AudioChoice(track: main, dualMono: .both))
-        #expect(withSecond.nextChoice(after: .both) == AudioChoice(track: second, dualMono: .main))
-    }
-
     @Test("チャンネル構成は channel_configuration と二重音声の見分けから決める")
     func layoutFromConfiguration() {
         #expect(AudioLayout(channelConfiguration: 1, dualMono: false) == .mono)

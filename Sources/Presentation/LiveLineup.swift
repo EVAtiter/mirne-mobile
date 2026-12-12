@@ -85,6 +85,8 @@ public enum LiveAvailability: Sendable, Equatable {
 
 /// ライブの画面の文言
 public enum LiveText {
+    /// 見られない局を選んだときの見出し（局のメニュー・リモコンキー・番組表のどこから選んでも同じ）
+    public static let unavailableTitle = "この局はライブで見られません"
     static let notInLiveList = "nasne のライブの局の一覧にありません"
     static let noResource = "nasne がこの局の配信の在りかを返しません"
     static let noStation = "ライブで見られる局がありません"
@@ -157,8 +159,7 @@ public enum LiveLineup {
         for title in titles where title.isRecording {
             guard let channel = title.channel else { continue }
             if let station = stations.first(where: {
-                $0.channel.serviceID == channel.serviceID && $0.channel.broadcastingType == channel.broadcastingType
-                    && $0.unavailableReason == nil
+                channel.isSameService(as: $0.channel) && $0.unavailableReason == nil
             }) {
                 return station
             }
@@ -378,12 +379,11 @@ public final class LiveModel {
         let at = now()
         var names: [LiveStationKey: String] = [:]
         if let programGuide {
-            let keys = stations.map { EPGStore.ServiceKey(networkID: $0.key.networkID, transportStreamID: $0.key.transportStreamID,
-                                                          serviceID: $0.key.serviceID) }
+            let keys = stations.map(\.key.guideServiceKey)
             let schedules = await programGuide.schedules(of: keys, overlapping: at..<at.addingTimeInterval(1))
                 .map { $0.normalizingBroadcastMarks() }
             for (station, schedule) in zip(stations, schedules) {
-                if let event = schedule.events.first(where: { ($0.start ?? .distantFuture) <= at && at < ($0.end ?? .distantFuture) }),
+                if let event = schedule.events.first(where: { $0.isOnAir(at: at) }),
                    !event.title.isEmpty {
                     names[station.key] = event.title
                 }

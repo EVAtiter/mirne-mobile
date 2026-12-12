@@ -332,7 +332,7 @@ actor AKEClient {
     }
 
     private func expectAccepted(_ frame: AKEControlFrame, command: UInt8) throws {
-        guard frame.isResponse, frame.command == command, frame.status == 0 else {
+        guard frame.isAccepted(command: command) else {
             throw DTCPError.parse("dtcp:ake", "the source rejected the AKE step (command 0x\(String(command, radix: 16)))")
         }
     }
@@ -453,7 +453,7 @@ actor AKEClient {
         let sendData = localSRM.generation > peerMaximumSRMGeneration ? localSRM.firstGenerationOnly : localSRM.data
         try await reader.send(AKEControlFrame(command: AKECommand.srmUpdate, payload: sendData, keyType: 0))
         let accepted = try await reader.next()
-        guard accepted.isResponse, accepted.command == AKECommand.srmUpdate, accepted.status == 0 else {
+        guard accepted.isAccepted(command: AKECommand.srmUpdate) else {
             throw DTCPError.parse("dtcp:ake", "the source did not accept the SRM update")
         }
     }

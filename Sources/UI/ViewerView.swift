@@ -97,10 +97,7 @@ final class ViewerOverlayState {
 
     /// 始めている・止めている・失敗・最後まで、のときは操作部を出し続ける
     static func keepsVisible(_ state: PlaybackState) -> Bool {
-        switch state {
-        case .playing, .waiting: false
-        default: true
-        }
+        !state.isAdvancing
     }
 
     /// 操作部を出しているか（出してからの数秒と、始めている・止めている・失敗・最後まで、のとき）
@@ -293,7 +290,7 @@ enum ViewerBehavior {
         let live = playback.kind == .live
         switch press.key {
         case .space where !command:
-            playback.state == .paused ? playback.resume() : playback.pause()
+            environment.togglePause()
         case .upArrow where !command && live:
             // ↑ で次の局、↓ で前の局（テレビのリモコンのチャンネルの ▲ ▼ と同じ向き）
             environment.stepLive(1)
@@ -334,9 +331,9 @@ enum ViewerBehavior {
         case .rightArrow where !command:
             playback.skip(by: SeekPolicy.skipSeconds)
         case .upArrow where command:
-            playback.volume = min(1, playback.volume + ViewerVolumeStep.increment)
+            environment.stepVolume(up: true)
         case .downArrow where command:
-            playback.volume = max(0, playback.volume - ViewerVolumeStep.increment)
+            environment.stepVolume(up: false)
         default:
             guard live, !command, let number = LiveRemoteKeys.number(for: press.key.character) else { return .ignored }
             environment.selectLive(remoteKey: number)
@@ -346,10 +343,18 @@ enum ViewerBehavior {
 
     /// 再生している間（一時停止中・窓をしまっているときを除く）、ディスプレイを眠らせない。
     /// 一時停止・最小化への追従は `DisplaySleepTiming.checkInterval` まで遅れてよい（mirne と同じ見直し方）
+    /// キーを受け、効いたら操作部を出す（両 OS で共通）
+    static func handleKey(_ press: KeyPress, environment: AppEnvironment, window: WindowActions?,
+                          overlay: ViewerOverlayState) -> KeyPress.Result {
+        let result = handle(press, environment: environment, window: window)
+        if result == .handled { overlay.show() }
+        return result
+    }
+
     static func watchDisplaySleep(_ environment: AppEnvironment, isHidden: () -> Bool) async {
         let playback = environment.playback
         while !Task.isCancelled {
-            let playing = playback.state == .playing || playback.state == .waiting
+            let playing = playback.state.isAdvancing
             environment.displaySleep.update(ViewerWindowID.main, blocking: playing && !isHidden())
             try? await Task.sleep(for: DisplaySleepTiming.checkInterval)
         }
@@ -424,7 +429,7 @@ struct ViewerControls: View {
     /// 2 段の形の 1 段目の幅（2 段目をこの幅に並べる）
     @State private var firstRowWidth: CGFloat = 0
     /// 番組表にサブチャンネルも並べるか（ライブの局のメニューも従う）
-    @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = false
+    @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = GuideSettingsKey.defaultShowsSubchannels
 
     private var isLive: Bool { playback.kind == .live }
     private var twoRows: Bool { style == .twoRows }
@@ -576,7 +581,7 @@ struct ViewerControls: View {
         let qualities = environment.qualityChoices
         if qualities.count > 1 {
             QualityMenu(choices: qualities, current: playback.currentResource) { environment.switchQuality(to: $0) }
-                .disabled(playback.state.isStarting)
+                .disabled(!environment.canChangeQuality)
         }
     }
 
@@ -642,11 +647,11 @@ struct ViewerControls: View {
     /// 一時停止・再開（ライブは止める・今の放送から見直す）
     private var playPauseButton: some View {
         Button {
-            playback.state == .paused ? playback.resume() : playback.pause()
+            environment.togglePause()
         } label: {
             Image(systemName: playback.state == .paused ? "play.fill" : "pause.fill").frame(minWidth: 18)
         }
-        .disabled(!(playback.state == .playing || playback.state == .paused || playback.state == .waiting))
+        .disabled(!playback.state.isInProgress)
         .help(isLive ? (playback.state == .paused ? "今の放送から見直す（スペース）" : "止める（スペース）") : "一時停止・再開（スペース）")
     }
 
@@ -889,5 +894,28 @@ struct LiveStationMenu: View {
         if let program { text += "　\(program)" }
         if let reason = station.unavailableReason { text += "（\(reason)）" }
         return text
+    }
+}
+
+extension View {
+    /// 視聴の画面を出したとき・閉じたときの決まった手順（両 OS で共通。2026-12-12 に 2 つの写しをまとめた）：
+    /// 出したらキーを受けて操作部を出し、閉じたら操作部の待ちを止め、ディスプレイを眠らせない頼みを外して視聴を終える。
+    /// 出している間はディスプレイを眠らせないかを見回る。OS ごとの後始末（iOS の音声のセッション）は `onAppear`・`onDisappear` に渡す
+    func viewerLifecycle(environment: AppEnvironment, overlay: ViewerOverlayState, focused: FocusState<Bool>.Binding,
+                         isHidden: @escaping () -> Bool,
+                         onAppear: @escaping () -> Void = {}, onDisappear: @escaping () -> Void = {}) -> some View {
+        self
+            .onAppear {
+                focused.wrappedValue = true
+                overlay.show()
+                onAppear()
+            }
+            .onDisappear {
+                overlay.cancel()
+                environment.displaySleep.update(ViewerWindowID.main, blocking: false)
+                environment.endViewing()
+                onDisappear()
+            }
+            .task { await ViewerBehavior.watchDisplaySleep(environment, isHidden: isHidden) }
     }
 }

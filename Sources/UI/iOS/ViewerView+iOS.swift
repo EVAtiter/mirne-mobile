@@ -57,27 +57,16 @@ struct ViewerView: View {
             .focused($focused)
             .onKeyPress(keys: ViewerKeys.all) { press in
                 guard media == nil else { return .ignored }
-                let result = ViewerBehavior.handle(press, environment: environment, window: nil)
-                if result == .handled { overlay.show() }
-                return result
+                return ViewerBehavior.handleKey(press, environment: environment, window: nil, overlay: overlay)
             }
             .statusBarHidden()
             .persistentSystemOverlays(media != nil || overlay.controlsShown(playback.state) ? .automatic : .hidden)
             // 主画面の文字の大きさは配らない（macOS の視聴ウィンドウと同じ）
             .font(.body)
             .controlSize(.regular)
-            .onAppear {
-                focused = true
-                overlay.show()
-                PlaybackAudioSession.activate()
-            }
-            .onDisappear {
-                overlay.cancel()
-                environment.displaySleep.update(ViewerWindowID.main, blocking: false)
-                environment.endViewing()
-                PlaybackAudioSession.deactivate()
-            }
-            .task { await ViewerBehavior.watchDisplaySleep(environment) { false } }
+            .viewerLifecycle(environment: environment, overlay: overlay, focused: $focused, isHidden: { false },
+                             onAppear: { PlaybackAudioSession.activate() },
+                             onDisappear: { PlaybackAudioSession.deactivate() })
     }
 
     /// 左上の「閉じる」（操作部と一緒に出し入れする）

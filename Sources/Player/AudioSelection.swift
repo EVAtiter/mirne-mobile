@@ -58,12 +58,6 @@ extension ProgramMap {
     }
 }
 
-/// 「音声を切り替える」（A キー）で次に選ぶもの
-public struct AudioChoice: Sendable, Equatable {
-    public let track: AudioTrack
-    public let dualMono: DualMonoChannel
-}
-
 /// いまの音声の状態（オーバーレイとメニューの表示用）
 public struct AudioStatus: Sendable, Equatable {
     /// いまのサービスの音声 ES（PMT に書かれた順）
@@ -81,23 +75,4 @@ public struct AudioStatus: Sendable, Equatable {
 
     /// 選んでいる音声が何本目か（0 から）
     public var selectedIndex: Int? { selected.flatMap { tracks.firstIndex(of: $0) } }
-
-    /// 「音声を切り替える」で次に選ぶもの。選べるものが 1 つしかなければ nil。
-    ///
-    /// テレビのリモコンの音声切替と同じく、選択肢を 1 列に並べて順に回る。再生している音声が二重音声なら
-    /// その ES は主・副・主+副の 3 つに分け、ほかの ES は 1 つずつ（二重音声かどうかは復号するまで分からない）。
-    /// 別の ES へ移るときは二重音声を最初の選択（主）に戻す（移った先が二重音声なら、主から回り始める）
-    public func nextChoice(after dualMono: DualMonoChannel) -> AudioChoice? {
-        var choices: [AudioChoice] = []
-        for track in tracks {
-            if track == selected, layout == .dualMono {
-                choices += DualMonoChannel.allCases.map { AudioChoice(track: track, dualMono: $0) }
-            } else {
-                choices.append(AudioChoice(track: track, dualMono: .initial))
-            }
-        }
-        guard choices.count > 1 else { return nil }
-        let current = choices.firstIndex { $0.track == selected && (layout != .dualMono || $0.dualMono == dualMono) } ?? 0
-        return choices[(current + 1) % choices.count]
-    }
 }

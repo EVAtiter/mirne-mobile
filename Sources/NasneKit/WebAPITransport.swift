@@ -56,9 +56,14 @@ public struct WebAPITransport: Sendable {
         }
         components.path = endpoint.path
         if !parameters.isEmpty {
-            components.queryItems = parameters.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.queryItems = Self.queryItems(parameters)
         }
         return components.url!
+    }
+
+    /// 名前の順に並べたクエリ（URL の引数と POST のフォームの本文で共通。並びが変わると X-DTVToken の対象も変わる）
+    static func queryItems(_ parameters: [String: String]) -> [URLQueryItem] {
+        parameters.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
     }
 
     private func checkParameters(_ endpoint: WebAPIEndpoint, _ parameters: [String: String]) throws {
@@ -86,7 +91,7 @@ public struct WebAPITransport: Sendable {
     public func postJSON(_ endpoint: WebAPIEndpoint, form: [String: String] = [:]) async throws -> JSONObject {
         try checkParameters(endpoint, form)
         var components = URLComponents()
-        components.queryItems = form.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        components.queryItems = Self.queryItems(form)
         let body = Data((components.percentEncodedQuery ?? "").utf8)
         var request = URLRequest(url: url(endpoint, parameters: [:]))
         request.httpMethod = "POST"

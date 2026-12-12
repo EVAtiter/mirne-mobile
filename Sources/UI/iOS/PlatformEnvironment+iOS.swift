@@ -20,7 +20,7 @@ final class PlatformEnvironment {
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.resumesOnForeground = playback.state == .playing || playback.state == .waiting || playback.state.isStarting
+                    self.resumesOnForeground = playback.state.isAdvancingOrStarting
                     self.logger.notice("裏へ回った：受信と接続を閉じる（再生の状態 \(String(describing: playback.state), privacy: .public)）")
                     playback.suspendForSleep()
                     renderer?.isOnScreen = false
@@ -42,7 +42,7 @@ final class PlatformEnvironment {
                 let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 MainActor.assumeIsolated {
                     guard let self, rawType.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began else { return }
-                    let playing = playback.state == .playing || playback.state == .waiting
+                    let playing = playback.state.isAdvancing
                     self.logger.notice("音が割り込まれた（再生の状態 \(String(describing: playback.state), privacy: .public)）")
                     if playing { playback.pause() }
                 }

@@ -106,10 +106,17 @@ public extension EPGStore.ServiceSchedule {
 /// 受け取りは `+0900`（コロン無し）、送るときは `+09:00`（コロン付き。コロン無しは書き込み系で拒まれる）。
 /// 予約は「nasne の壁時計の時刻」なので、送るときは実行環境の時刻帯によらず日本時間で書く
 public enum NasneDateTime {
-    /// nasne の時刻帯（日本時間。夏時間なし）
-    public static let timeZone = TimeZone(secondsFromGMT: 9 * 3600)!
+    /// nasne の時刻帯（日本時間。夏時間なし）。放送の時刻（SI）と同じ値を使う
+    public static let timeZone = SITables.japan
 
-    /// どちらの表記も読む。読めなければ nil
+    /// 日本時間の暦（グレゴリオ暦。予約の曜日・既定の開始・予約の表示で共通）
+    public static let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }()
+
+    /// どちらの表記も読む（DIDL の時刻 `2026-11-17T14:05:00+09:00` の形も。torne mobile HB の実測）。読めなければ nil
     public static func parse(_ value: String?) -> Date? {
         guard var text = value?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
         // 末尾の +0900 を +09:00 にそろえる

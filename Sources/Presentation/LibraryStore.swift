@@ -41,9 +41,7 @@ public struct LibraryStoreError: Error, LocalizedError {
 public final class LibraryStore: @unchecked Sendable {
     /// 保存先（`~/Library/Application Support/mirne-mobile/library.sqlite`）
     public static func defaultFileURL() throws -> URL {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                  appropriateFor: nil, create: true)
-        return support.appendingPathComponent("mirne-mobile", isDirectory: true).appendingPathComponent("library.sqlite")
+        AppFiles.url("library.sqlite")
     }
 
     /// 保存先と、その隣のファイルを消す（最後の 1 台の登録を外したとき）。無いものは飛ばす。開いている `LibraryStore` は先に `close()` する

@@ -64,7 +64,7 @@ struct FFmpegMPEG2VideoTests {
         #expect(decoder.decodeErrors == 0)
         #expect(decoder.skippedBeforeIntra == 0)
         let first = try #require(decoded.first)
-        #expect(CVPixelBufferGetPixelFormatType(first.pixelBuffer) == MPEG2VideoDecoder.pixelFormat)
+        #expect(CVPixelBufferGetPixelFormatType(first.pixelBuffer) == VideoToolboxSample.pixelFormat)
         #expect(CVPixelBufferGetWidth(first.pixelBuffer) == 320)
         #expect(CVPixelBufferGetHeight(first.pixelBuffer) == 240)
         #expect(first.sequence.width == 320)

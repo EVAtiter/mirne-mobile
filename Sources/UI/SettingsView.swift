@@ -18,19 +18,34 @@ struct SettingsSheet: View {
                     .padding(.top, SettingsSheetLayout.barPadding)
             }
             SettingsView(services: services, credentials: credentials)
-            if !SheetCloseLayout.closesAtTop {
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("閉じる", action: close)
-                        .keyboardShortcut(.cancelAction)
-                }
-                .padding(SettingsSheetLayout.barPadding)
-            }
+            if !SheetCloseLayout.closesAtTop { SheetBottomCloseBar(close: close) }
         }
         // Mac のシートの窓の大きさ（iOS はシートの大きさを OS が決める）
         .sheetResizableSize(minimum: SettingsSheetLayout.minimumSize, ideal: SettingsSheetLayout.idealSize)
     }
+}
+
+/// シートの下に置く「閉じる」（macOS。区切りの線と右下のボタン）。Esc でも閉じる。
+/// 設定・nasne の追加・許諾文のシートで共通（`SheetCloseLayout.closesAtTop` が偽のとき）
+struct SheetBottomCloseBar: View {
+    let close: () -> Void
+
+    var body: some View {
+        Divider()
+        HStack {
+            Spacer()
+            Button("閉じる", action: close)
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(SettingsSheetLayout.barPadding)
+    }
+}
+
+/// 左上の × の大きさ・余白（両 OS で同じ。体感の値。画面で見て決める）
+enum SheetTopCloseBarLayout {
+    static let buttonSize: CGFloat = 28
+    static let horizontalPadding: CGFloat = 16
+    static let topPadding: CGFloat = 16
 }
 
 /// シートの上に置く「閉じる」（左上の ×。iPad の閉じる操作は左上の × に揃える）。Esc でも閉じる
@@ -44,7 +59,7 @@ struct SheetTopCloseBar: View {
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
-                    .frame(width: SheetCloseLayout.buttonSize, height: SheetCloseLayout.buttonSize)
+                    .frame(width: SheetTopCloseBarLayout.buttonSize, height: SheetTopCloseBarLayout.buttonSize)
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
@@ -57,8 +72,8 @@ struct SheetTopCloseBar: View {
                 Text(title).scaledFont(.headline).accessibilityAddTraits(.isHeader)
             }
         }
-        .padding(.horizontal, SheetCloseLayout.horizontalPadding)
-        .padding(.top, SheetCloseLayout.topPadding)
+        .padding(.horizontal, SheetTopCloseBarLayout.horizontalPadding)
+        .padding(.top, SheetTopCloseBarLayout.topPadding)
     }
 }
 
@@ -81,7 +96,7 @@ struct SettingsView: View {
     @State private var adding = false
     /// 印の付いた nasne の呼び名を変える（入力のシートを出す）
     @State private var renaming = false
-    @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = false
+    @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = GuideSettingsKey.defaultShowsSubchannels
     @AppStorage(ViewerSettingsKey.captionsByDefault) private var captionsByDefault = false
     /// 止めた位置を nasne へ書き戻すか（既定は書き戻す）
     @AppStorage(ViewingSettingsKey.writesResumePosition) private var writesResumePosition = true
@@ -303,15 +318,7 @@ private struct AddNasneSheet: View {
         VStack(spacing: 0) {
             if SheetCloseLayout.closesAtTop { SheetTopCloseBar(close: close) }
             SetupView(model: model)
-            if !SheetCloseLayout.closesAtTop {
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("閉じる", action: close)
-                        .keyboardShortcut(.cancelAction)
-                }
-                .padding(SettingsSheetLayout.barPadding)
-            }
+            if !SheetCloseLayout.closesAtTop { SheetBottomCloseBar(close: close) }
         }
         .sheetResizableSize(minimum: SettingsSheetLayout.minimumSize, ideal: SettingsSheetLayout.idealSize)
     }

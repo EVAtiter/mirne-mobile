@@ -47,25 +47,11 @@ struct MirneMobileApp: App {
 /// 主ウィンドウの中身：登録していなければ発見・登録、していれば登録した nasne の画面
 struct RootView: View {
     @Environment(AppEnvironment.self) private var environment
-    /// 主ウインドウの文字の大きさ（視聴ウィンドウには配らない）
-    @AppStorage(MainWindowSettingsKey.textSize) private var textSize = MainTextSize.initial.rawValue
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let services = environment.services, let channels = environment.channels, let liveStatus = environment.liveStatus {
-                // nasne を探している知らせは、主ウインドウの知らせの帯（MainView）に出す
-                MainScreen(services: services, liveStatus: liveStatus, channels: channels,
-                           openViewer: { openWindow(id: ViewerWindowID.main) })
-            } else {
-                SetupView(model: environment.makeSetupModel())
-            }
-            // 保存した登録を読めなかったとき（主ウインドウの知らせの帯と同じ形・同じ下端）
-            if let restoreError = environment.restoreError {
-                MainNoticeBar(notices: [.error(id: "restore", restoreError)], perform: { _ in }, dismiss: { _ in })
-            }
-        }
-        .mainTextSize(MainTextSize.saved(textSize))
+        // 中身は iPad・iPhone と共通（`RootContent`）。再生は視聴ウィンドウで開く
+        RootContent(openViewer: { openWindow(id: ViewerWindowID.main) })
         // 位置と大きさの保存と復元
         .background(WindowAccessor(beforeShown: { environment.mainWindowPlacement.conceal($0) }) {
             environment.mainWindowPlacement.attach($0)

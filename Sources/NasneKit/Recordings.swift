@@ -52,25 +52,37 @@ extension XSRSItem {
     }
 }
 
+/// xsrs の数の書き方（`0x` の付いた 16 進か 10 進）。予約の局・番組の照合・作成の応答の ID・局の一覧で共通
+/// （前は書く式と `0x` を外す式が 5 か所にあった。2026-12-12 にまとめた）
+enum XSRSNumber {
+    /// 送る形（`0x%04x`）
+    static func hex(_ value: Int) -> String { String(format: "0x%04x", value) }
+
+    /// 先頭の `0x`（大文字の X も）を外す。無ければそのまま
+    static func strippingHexPrefix(_ text: String) -> String {
+        text.hasPrefix("0x") || text.hasPrefix("0X") ? String(text.dropFirst(2)) : text
+    }
+
+    /// `0x` があれば 16 進、無ければ 10 進で読む。読めなければ nil
+    static func parse(_ text: String) -> Int? {
+        let digits = strippingHexPrefix(text)
+        return digits.count == text.count ? Int(text) : Int(digits, radix: 16)
+    }
+}
+
 /// xsrs の `scheduledChannelID`（属性 + serviceID の `0x%04x`）
 public struct ScheduleChannel: Sendable, Equatable, Codable {
     public var broadcastingType: Int
     public var channelType: Int
     public var serviceID: Int
 
-    public var serviceIDHex: String { String(format: "0x%04x", serviceID) }
+    public var serviceIDHex: String { XSRSNumber.hex(serviceID) }
 
     static func parse(_ item: XSRSItem, source: String) throws -> ScheduleChannel {
         guard let text = item["scheduledChannelID"]?.trimmingCharacters(in: .whitespaces) else {
             throw NasneError.parse(source, "scheduledChannelID が無い")
         }
-        let serviceID: Int?
-        if text.hasPrefix("0x") || text.hasPrefix("0X") {
-            serviceID = Int(text.dropFirst(2), radix: 16)
-        } else {
-            serviceID = Int(text)
-        }
-        guard let serviceID else { throw NasneError.parse(source, "scheduledChannelID が数でない") }
+        guard let serviceID = XSRSNumber.parse(text) else { throw NasneError.parse(source, "scheduledChannelID が数でない") }
         return ScheduleChannel(
             broadcastingType: Int(item.attribute("scheduledChannelID", "broadcastingType") ?? "") ?? BroadcastingType.terrestrial,
             channelType: Int(item.attribute("scheduledChannelID", "channelType") ?? "") ?? BroadcastingType.terrestrial,
@@ -117,8 +129,7 @@ public struct RecordSchedule: Sendable, Equatable {
     /// 番組の eventId（`desiredMatchingID` の 4 つの値の最後。0 は時刻を指定した手動の予約）。読めなければ nil
     public var eventID: Int? {
         guard let last = desiredMatchingID.split(separator: ",").last?.trimmingCharacters(in: .whitespaces) else { return nil }
-        if last.hasPrefix("0x") || last.hasPrefix("0X") { return Int(last.dropFirst(2), radix: 16) }
-        return Int(last)
+        return XSRSNumber.parse(last)
     }
 
     /// 番組に紐付けた予約か（eventId が 0 でない）。手動の予約は終わった後も一覧に残る
@@ -208,9 +219,7 @@ public enum ScheduleRepeat: Sendable, Hashable {
 
     /// 日本時間の曜日（日曜 0〜土曜 6）
     public static func weekday(of date: Date) -> Int {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = NasneDateTime.timeZone
-        return calendar.component(.weekday, from: date) - 1
+        NasneDateTime.calendar.component(.weekday, from: date) - 1
     }
 }
 
@@ -232,6 +241,11 @@ public enum RecordDestination: Sendable, Equatable {
     public static func preferred(from deviceInfo: any DeviceInfoService) async -> RecordDestination {
         guard let hdds = try? await deviceInfo.hddList() else { return .internalHDD }
         return preferred(for: hdds)
+    }
+
+    /// 送る直前に録画先を決める関数（予約の作成に渡す。番組表・予約の画面・予約先の台の全部がこれを使う）
+    public static func resolver(for deviceInfo: any DeviceInfoService) -> @Sendable () async -> RecordDestination {
+        { await preferred(from: deviceInfo) }
     }
 }
 
@@ -270,13 +284,12 @@ public struct NewRecordSchedule: Sendable, Equatable {
 
     /// 送る形の desiredMatchingID（`,,0x<networkID>,0x<eventID>`。保存されると 4 つの値の形に直る）
     public var desiredMatchingID: String {
-        String(format: ",,0x%04x,0x%04x", networkID, eventID)
+        ",,\(XSRSNumber.hex(networkID)),\(XSRSNumber.hex(eventID))"
     }
 
     /// 作成の応答の ID（`0x` + 一覧の 10 進の ID）を一覧の形に直す（`0x` のままだと削除が 803 になる）
     public static func normalizedID(_ raw: String) -> String {
-        let text = raw.trimmingCharacters(in: .whitespaces)
-        return text.hasPrefix("0x") || text.hasPrefix("0X") ? String(text.dropFirst(2)) : text
+        XSRSNumber.strippingHexPrefix(raw.trimmingCharacters(in: .whitespaces))
     }
 }
 
@@ -315,6 +328,13 @@ public struct TitleResource: Sendable, Equatable, Codable {
     public static let mobileQuality = "mobile"
     /// ムーブ専用の res を示す URL の引数の名前（pydtcpip の `profiles/nasne.py`。値は見ず、あるかだけを見る）
     public static let moveOnlyParameter = "cp"
+
+    /// 元画質の在りか：ムーブ専用を除いて、モバイルでない最初の res。全部モバイルなら先頭（plan.md §33）。
+    /// 録画とライブで同じ選び方（2026-12-12 に 2 つの写しをまとめた）
+    public static func original(in resources: [TitleResource]) -> TitleResource? {
+        let playable = resources.filter { !$0.isMoveOnly }
+        return playable.first { $0.quality != mobileQuality } ?? playable.first
+    }
     /// nasne が作った別の形を示す URL の引数の名前（写真の縮小版。2026-11-23 に Buffalo 製で確かめた）
     public static let conversionParameter = "cnv"
     /// protocolInfo（`http-get:*:<MIME>:<DLNA の追加>`）の MIME の欄の位置
@@ -323,13 +343,12 @@ public struct TitleResource: Sendable, Equatable, Codable {
     init(element: XMLTreeElement) {
         url = element.text.trimmingCharacters(in: .whitespacesAndNewlines)
         protocolInfo = element.attributes["protocolInfo"] ?? ""
-        func parameter(_ name: String) -> String? {
-            guard let range = protocolInfo.range(of: "\(name)=") else { return nil }
-            let rest = protocolInfo[range.upperBound...]
-            return String(rest.prefix { $0 != ";" && $0 != ":" })
-        }
-        dtcpHost = parameter("DTCP1HOST")
-        dtcpPort = parameter("DTCP1PORT").flatMap { Int($0) }
+        // protocolInfo の 3 番目のフィールドは Content-Type の形（`application/x-dtcp1;DTCP1HOST=…;DTCP1PORT=…;CONTENTFORMAT=…`）。
+        // HEAD の応答の Content-Type と同じ `ContentType.parse` で読む
+        let fields = protocolInfo.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false)
+        let parameters = fields.count > 2 ? ContentType.parse(String(fields[2])).parameters : [:]
+        dtcpHost = parameters["dtcp1host"]
+        dtcpPort = parameters["dtcp1port"].flatMap { Int($0) }
         if let text = element.attributes["duration"] {
             let parts = text.split(separator: ":")
             if parts.count == 3, let hours = Double(parts[0]), let minutes = Double(parts[1]), let seconds = Double(parts[2]) {
@@ -407,7 +426,7 @@ public struct DIDLItem: Sendable {
 
     /// id の末尾のタイトル ID（xsrs との結合の鍵。plan.md §12.5）
     public var titleID: String? {
-        guard let range = id.range(of: "pvr?id=") else { return nil }
+        guard let range = id.range(of: DLNATable.recordingIDMarker) else { return nil }
         return String(id[range.upperBound...].prefix { $0 != "&" })
     }
 
@@ -437,8 +456,8 @@ public struct DIDLItem: Sendable {
             case "audioComponentType": audioComponentType = Int(text)
             case "multiESInfo": multiESInfo = Int(text)
             case "COGCount": copyCountRemaining = Int(text)
-            case "scheduledStartTime": scheduledStart = DIDLDateTime.parse(text)
-            case "scheduledEndTime": scheduledEnd = DIDLDateTime.parse(text)
+            case "scheduledStartTime": scheduledStart = NasneDateTime.parse(text)
+            case "scheduledEndTime": scheduledEnd = NasneDateTime.parse(text)
             default: break
             }
         }
@@ -450,15 +469,6 @@ public struct DIDLItem: Sendable {
             if case .item(let item) = $0 { return item }
             return nil
         }
-    }
-}
-
-/// DIDL の時刻（`2026-11-17T14:05:00+09:00` の形。torne mobile HB の実測）
-enum DIDLDateTime {
-    static func parse(_ text: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: text)
     }
 }
 
@@ -503,7 +513,8 @@ public struct RecordedTitle: Sendable, Equatable, Identifiable, Codable {
         durationSeconds = item["scheduledDuration"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         channel = item["scheduledChannelID"] == nil ? nil : try ScheduleChannel.parse(item, source: source)
         desiredQualityMode = item["desiredQualityMode"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-        isProtected = item["titleProtectFlag"] == "1"
+        // 保護の印は、保護を切り替える頼みの文書と同じ要素名・値で読む（`XSRSRequestVocabulary`）
+        isProtected = item[XSRSRequestVocabulary.base.titleProtectElement] == XSRSRequestVocabulary.flagOn
         isNew = item["titleNewFlag"] == "1"
         isRecording = item["recordingFlag"] == "1"
         lastPlaybackTime = NasneDateTime.parse(item["lastPlaybackTime"])
@@ -568,10 +579,8 @@ public struct RecordedTitle: Sendable, Equatable, Identifiable, Codable {
         resources.filter { !$0.isMoveOnly }
     }
 
-    /// 元画質の在りか（ムーブ専用を除いて、モバイルでない最初の res。全部モバイルなら先頭。plan.md §33）
-    public var originalResource: TitleResource? {
-        playableResources.first { $0.quality != TitleResource.mobileQuality } ?? playableResources.first
-    }
+    /// 元画質の在りか（`TitleResource.original(in:)`）
+    public var originalResource: TitleResource? { TitleResource.original(in: resources) }
 
     /// モバイルの在りか（ムーブ専用を除く）。無ければ画質を選ばせない
     public var mobileResource: TitleResource? {
@@ -590,8 +599,6 @@ public struct RecordedTitle: Sendable, Equatable, Identifiable, Codable {
 
 /// 予約と録画一覧を読む（UPnP SOAP。認証なし）。頼み方は機器の表（`NasneProfile`）から引く
 public struct RecordingCatalogService: Sendable {
-    /// 予約の一覧で一度に頼む件数
-    public static let scheduleRequestCount = 50
     /// 一覧の頁送りの回数の上限（応答が壊れていて終わらないときの歯止め。1 頁 50 件でも 5 万件ぶん）
     static let maxListPages = 1000
 
@@ -668,7 +675,7 @@ public struct RecordingCatalogService: Sendable {
     public func scheduleItems() async throws -> [XSRSItem] {
         try await pagedList(
             actions.getRecordScheduleList,
-            arguments: { listArguments(startingIndex: $0, requestedCount: Self.scheduleRequestCount) },
+            arguments: { listArguments(startingIndex: $0, requestedCount: names.scheduleListRequestCount) },
             parse: { try XSRSItem.parseDocument($0, source: $1) })
     }
 
@@ -704,10 +711,7 @@ public struct RecordingCatalogService: Sendable {
     /// 録画の一覧。`withMetadata` なら DIDL を取り、タイトル ID で結合する
     public func titles(withMetadata: Bool = true) async throws -> [RecordedTitle] {
         // 件数を指定して頼む（0 だと既定の頁の 200 件ずつになる。足りなければ頁を送る）
-        let items = try await pagedList(
-            actions.getTitleList,
-            arguments: { listArguments(startingIndex: $0, requestedCount: names.titleListRequestCount) },
-            parse: { try XSRSItem.parseDocument($0, source: $1) })
+        let items = try await titleListPages().flatMap(\.items)
         let source = "soap:\(actions.getTitleList.name)"
         var titles = try items.map { try RecordedTitle(item: $0, source: source) }
         guard withMetadata, !titles.isEmpty else { return titles }
@@ -734,10 +738,7 @@ public struct RecordingCatalogService: Sendable {
 
     /// 一覧を読み直し、その録画の item の要素を受け取ったままの文字で返す（Browse は読まない。一覧に無ければ nil）
     public func listedTitleXML(id: String) async throws -> String? {
-        let pages = try await pagedPages(
-            actions.getTitleList,
-            arguments: { listArguments(startingIndex: $0, requestedCount: names.titleListRequestCount) },
-            parse: { try XSRSItem.parseDocument($0, source: $1) })
+        let pages = try await titleListPages()
         for page in pages where page.items.contains(where: { $0.id == id }) {
             return XSRSItem.listedXML(in: page.result, id: id)
         }
@@ -757,11 +758,8 @@ public struct RecordingCatalogService: Sendable {
     /// 録画 1 件の番組の情報（DIDL）を Browse の 1 件だけの読み方で読む（約 30 ms。新しい録画を一覧の読み直しのすぐ後に補う）。
     /// 返らなければ nil
     public func titleMetadata(id: String) async throws -> DIDLItem? {
-        let response = try await call(actions.browse, [
-            (names.objectID, profile.dlna.recordingItemPrefix + id), (names.browseFlag, names.browseMetadata),
-            (names.filter, names.allProperties), (names.startingIndex, "0"), (names.requestedCount, String(names.requestAll)),
-            (names.sortCriteria, ""),
-        ])
+        let response = try await call(actions.browse, browseArguments(profile.dlna.recordingItemPrefix + id,
+                                                                     flag: names.browseMetadata, startingIndex: 0))
         guard let result = response.result else { return nil }
         let items = try DIDLItem.parseDocument(result, source: "soap:\(actions.browse.name)")
         return items.first { $0.titleID == id }
@@ -799,9 +797,21 @@ public struct RecordingCatalogService: Sendable {
     public func browseEntries(_ objectID: String) async throws -> [DIDLEntry] {
         try await pagedList(
             actions.browse,
-            arguments: { [(names.objectID, objectID), (names.browseFlag, names.browseDirectChildren),
-                          (names.filter, names.allProperties), (names.startingIndex, String($0)),
-                          (names.requestedCount, String(names.requestAll)), (names.sortCriteria, "")] },
+            arguments: { browseArguments(objectID, flag: names.browseDirectChildren, startingIndex: $0) },
             parse: { try DIDLEntry.parseDocument($0, source: $1) })
+    }
+
+    /// Browse の引数（1 件だけ読むときと、直下の子を頁で送るときで共通。全部の項目・既定の並び・1 回に頼めるだけ）
+    private func browseArguments(_ objectID: String, flag: String, startingIndex: Int) -> [(String, String)] {
+        [(names.objectID, objectID), (names.browseFlag, flag), (names.filter, names.allProperties),
+         (names.startingIndex, String(startingIndex)), (names.requestedCount, String(names.requestAll)), (names.sortCriteria, "")]
+    }
+
+    /// 録画一覧（`X_GetTitleList`）を件数を指定して頁ごとに読む（一覧の読み込みと、保護の前の読み直しで共通）
+    private func titleListPages() async throws -> [(result: String, items: [XSRSItem])] {
+        try await pagedPages(
+            actions.getTitleList,
+            arguments: { listArguments(startingIndex: $0, requestedCount: names.titleListRequestCount) },
+            parse: { try XSRSItem.parseDocument($0, source: $1) })
     }
 }

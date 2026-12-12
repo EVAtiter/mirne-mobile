@@ -75,10 +75,8 @@ public struct LiveChannel: Sendable, Equatable {
         self.resources = resources
     }
 
-    /// 元画質の在りか（録画と同じ選び方。plan.md §33）
-    public var originalResource: TitleResource? {
-        resources.first { $0.quality != TitleResource.mobileQuality } ?? resources.first
-    }
+    /// 元画質の在りか（録画と同じ `TitleResource.original(in:)`）
+    public var originalResource: TitleResource? { TitleResource.original(in: resources) }
 }
 
 /// ライブの局の一覧を読む（DLNA の Browse だけ。チューナーは動かない）

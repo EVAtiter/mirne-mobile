@@ -42,8 +42,6 @@ struct InfoView: View {
             if shown { PerformanceLog.infoShown() }
         }
         #endif
-        .onChange(of: environment.mainCommands.pending, initial: true) {
-        }
     }
 
     /// オフラインのとき：値の代わりに出す（前の値は古いので出さない）。探している間は押せない
@@ -69,7 +67,7 @@ struct InfoView: View {
                     LabeledContent("名前", value: device.name)
                     LabeledContent("システムソフトウェア", value: device.softwareVersion)
                     if let date = device.currentDate {
-                        LabeledContent("本体の時刻", value: date.formatted(date: .abbreviated, time: .standard))
+                        LabeledContent("本体の時刻", value: NasneDateText.dateTimeWithSeconds(date))
                     }
                     if let area = device.area { LabeledContent("地域", value: area) }
                     if let count = device.titleCount {
@@ -109,8 +107,8 @@ struct InfoView: View {
                 section(model.recNg) { items in
                     if items.isEmpty { Text("録画失敗はありません").foregroundStyle(.secondary) }
                     ForEach(items, id: \.id) { item in
-                        LabeledContent(item.title.isEmpty ? "（番組名なし）" : item.title,
-                                       value: item.start?.formatted(date: .abbreviated, time: .shortened) ?? "")
+                        LabeledContent(ProgramTitleText.display(item.title),
+                                       value: item.start.map(NasneDateText.dateTime) ?? "")
                     }
                 }
             }

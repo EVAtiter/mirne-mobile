@@ -166,11 +166,6 @@ struct GuideStation: Identifiable, Equatable, Sendable {
 extension Channel {
     /// 番組表の列の ID（ネットワーク・TS・サービスの組）
     var guideID: String { "\(networkID)-\(transportStreamID)-\(serviceID)" }
-
-    /// 番組表（EPGStore）を引く鍵
-    var guideServiceKey: EPGStore.ServiceKey {
-        EPGStore.ServiceKey(networkID: networkID, transportStreamID: transportStreamID, serviceID: serviceID)
-    }
 }
 
 /// 番組表に並べるもの。今日の朝 4 時から、持っている番組の最後の日の終わりまでを日をまたいで続けて並べ、1 時間ずつの行に分ける
@@ -344,7 +339,7 @@ struct GuideView: View {
                         Button("キャンセル", role: .cancel) { pendingStop = nil }
                     } message: {
                         if let stop = pendingStop {
-                            Text("\(ProgramDisplay.timeRange(stop.event))　\(stop.event.title)\n\(RecordingStop.confirmMessage)")
+                            Text(RecordingStop.confirmBody(time: ProgramDisplay.timeRange(stop.event), title: stop.event.title))
                         }
                     }
             case .creation(let creation):
@@ -380,17 +375,12 @@ struct GuideView: View {
         return RecordingStop.schedule(recording: selection.event, on: selection.station, in: list, now: Date()) != nil
     }
 
-    /// 確かめの「停止」：シートを閉じて録画を止め、予約の一覧を読み直す（止める予約は一覧を読み直してから決める）
+    /// 確かめの「停止」：シートを閉じて録画を止める（止める予約は一覧を読み直してから決める。後始末は `AppEnvironment.stopRecording`）
     private func stopRecording() {
-        guard let selection = pendingStop, let stopper = environment.recordingStopper else { pendingStop = nil; return }
+        guard let selection = pendingStop else { return }
         pendingStop = nil
         sheet = nil
-        Task {
-            if let error = await stopper.stop(recordingOf: selection.event, on: selection.station) {
-                environment.notices.post(.error(id: "guide.stop", error, prefix: "録画の停止"))
-            }
-            scheduling?.created()
-        }
+        Task { await environment.stopRecording(.program(selection.event, selection.station)) }
     }
 
     /// シートの「録画予約」：同じシートを番組の予約の作成に替える
@@ -398,7 +388,7 @@ struct GuideView: View {
         guard let scheduling, let program = ScheduleProgram(station: selection.station, event: selection.event),
               program.isReservable(at: Date()) else { return }
         sheet = .creation(ScheduleCreationModel(program: program, service: scheduling.service,
-                                                destination: { [deviceInfo = scheduling.deviceInfo] in await RecordDestination.preferred(from: deviceInfo) },
+                                                destination: RecordDestination.resolver(for: scheduling.deviceInfo),
                                                 targets: scheduling.targets()))
     }
 
@@ -482,8 +472,7 @@ struct GuideView: View {
     @ViewBuilder private var grid: some View {
         if let table {
             // 今の時刻は分の単位で進める（Mac の時刻の分の境目に合わせる）
-            let minute = (Date().timeIntervalSinceReferenceDate / 60).rounded(.down) * 60
-            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: minute), by: 60)) { context in
+            TimelineView(.periodic(from: MinuteBoundary.floor(Date()), by: 60)) { context in
                 tableView(table, now: context.date)
             }
         } else {
@@ -560,9 +549,7 @@ struct GuideView: View {
                     Text("\(key)").scaledFont(.headline, monospacedDigit: true).foregroundStyle(.secondary)
                 }
                 if let logo = logoImages[station.entry.serviceID] {
-                    logo.resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                        .frame(height: GuideLayout.logoHeight)
-                        .accessibilityHidden(true)
+                    ChannelLogoImage(image: logo).frame(height: GuideLayout.logoHeight)
                 }
                 Text(station.entry.serviceName).scaledFont(.headline).lineLimit(1)
                 if let live {
@@ -1054,7 +1041,7 @@ private struct GuideHourRow: View, Equatable {
             Rectangle().fill(station.coverage == nil ? AnyShapeStyle(.quaternary.opacity(0.4)) : AnyShapeStyle(.background))
             ForEach(placements) { placement in
                 let program = GuidePressedProgram(station: index, eventID: placement.id)
-                ProgramCell(placement: placement, isOnAir: Self.isOnAir(placement.event, at: now),
+                ProgramCell(placement: placement, isOnAir: placement.event.isOnAir(at: now),
                             hasEnded: (placement.event.end ?? .distantFuture) <= now,
                             scheduleMark: marks.mark(placement.event, on: station.entry), genreStyle: genreStyle,
                             genreColor: placement.event.genre.flatMap(palette.color(for:)),
@@ -1070,11 +1057,6 @@ private struct GuideHourRow: View, Equatable {
         .frame(width: GuideLayout.columnWidth, height: GuideLayout.hourHeight, alignment: .topLeading)
         .clipped()
         .overlay(alignment: .leading) { GuideRule(axis: .vertical) }
-    }
-
-    static func isOnAir(_ event: BroadcastEvent, at now: Date) -> Bool {
-        guard let start = event.start else { return false }
-        return start <= now && now < (event.end ?? start)
     }
 
     /// 今の時刻の線の位置（`start` からの距離）。`length` 秒の間に入っていなければ nil
@@ -1127,10 +1109,7 @@ private struct ProgramCell: View, Equatable {
                         .foregroundStyle(.secondary)
                     if let scheduleMark {
                         // 背景（ジャンルの色）・放送中の枠とぶつからないよう、時刻の横に小さく出す（2026-11-20 に決めた）
-                        Image(systemName: scheduleMark == .whole ? GuideScheduleMark.symbol : GuideScheduleMark.partSymbol)
-                            .scaledFont(.caption2)
-                            .foregroundStyle(.red)
-                            .accessibilityLabel(scheduleMark == .whole ? "予約済み" : "一部を予約済み")
+                        ScheduleMarkIcon(mark: scheduleMark, style: .caption2)
                     }
                 }
                 Text(event.title)
@@ -1258,6 +1237,20 @@ enum GuideScheduleMark {
     static let spacing: CGFloat = 3
 }
 
+/// 予約済みの印（番組表の欄と番組の検索の結果で共通。絵・色・読み上げ）
+struct ScheduleMarkIcon: View {
+    let mark: ScheduleMark
+    /// 文字の大きさ（番組表の欄は小さく、検索の結果は少し大きく）
+    let style: Font.TextStyle
+
+    var body: some View {
+        Image(systemName: mark == .whole ? GuideScheduleMark.symbol : GuideScheduleMark.partSymbol)
+            .scaledFont(style)
+            .foregroundStyle(.red)
+            .accessibilityLabel(mark == .whole ? "予約済み" : "一部を予約済み")
+    }
+}
+
 struct GuideScheduling {
     let service: any ScheduleService
     /// 予約の録画先を決めるのに HDD の一覧を読む
@@ -1310,8 +1303,7 @@ private struct ProgramSheet: View {
     private var reservable: Bool { (event.end ?? .distantPast) > Date() }
     /// 放送中か（「視聴」を出す）
     private var onAir: Bool {
-        let now = Date()
-        return (event.start ?? .distantFuture) <= now && now < (event.end ?? .distantPast)
+        event.isOnAir(at: Date())
     }
 
     var body: some View {
@@ -1395,4 +1387,18 @@ private enum GuideProgramSheetLayout {
     static let width: CGFloat = 440
     /// 番組の情報（局名・時刻・番組名・概要）の欄の高さの上限。概要が長いときはこの高さで送る
     static let maxScrollHeight: CGFloat = 460
+}
+
+/// 前の日・次の日のボタンの 2 つ（器は OS ごとの `GuideDaySteppers`）
+struct GuideDayStepButtons: View {
+    let canGoBack: Bool
+    let canGoForward: Bool
+    let move: (Int) -> Void
+
+    var body: some View {
+        Button("前の日", systemImage: "chevron.left") { move(-1) }
+            .disabled(!canGoBack)
+        Button("次の日", systemImage: "chevron.right") { move(1) }
+            .disabled(!canGoForward)
+    }
 }
