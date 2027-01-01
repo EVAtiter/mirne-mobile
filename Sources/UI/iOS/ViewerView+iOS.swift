@@ -33,6 +33,9 @@ struct ViewerView: View {
             .environment(\.viewerControlsStyle, controlsStyle)
             .environment(\.viewerIsNarrow, isNarrow)
             .environment(\.viewerControlsSafeArea, safeArea)
+            // 画面の大きさと安全領域は、中身の幅によらず測る。中身（操作部）が画面より広がると、測った値が変わって操作部の並べ方が変わり、
+            // それでまた中身の幅が変わって、回転の途中で描き直しが終わらなくなった（ライブ・iPhone）
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             // 安全領域は、端まで広げる前の器で測る（ViewerStage の中は安全領域を無視している）
             .background {
                 Color.clear.onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }

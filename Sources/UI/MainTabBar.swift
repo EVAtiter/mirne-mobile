@@ -66,7 +66,7 @@ private struct OfflineBadgeMark: View {
             .frame(width: MainTabBarLayout.badgeDiameter, height: MainTabBarLayout.badgeDiameter)
             .background(Circle().fill(Color.red))
             .offset(x: MainTabBarLayout.badgeOffset.width, y: MainTabBarLayout.badgeOffset.height)
-            .accessibilityLabel("nasne が見つかりません")
+            .accessibilityLabel(MainNotice.offlineTitle)
     }
 }
 

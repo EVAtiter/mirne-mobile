@@ -122,6 +122,8 @@ On the iPhone and iPad:
 - In the playback screen, tap to show or hide the controls and close it with × at the top left. The
   volume follows the device's volume buttons. With a hardware keyboard, the keys above work, except F,
   Esc, T, and ⌘0
+- Unplugging earphones (or losing the Bluetooth connection) while watching a recording or live TV
+  pauses playback. Reconnecting does not resume it automatically
 - With a hardware keyboard, ⌘1–⌘5, ⌘F (search recordings), ⌘L (live), and ⌘, (settings)
   work in the main screen
 

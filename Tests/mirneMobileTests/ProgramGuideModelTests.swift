@@ -154,7 +154,7 @@ struct ProgramGuideModelTests {
         await model.refresh()
         #expect(guide.fetchCalls == 1)
         #expect(model.state == .updated(at: programDay, changed: true))
-        #expect(model.store.storedServices().count == 1)
+        #expect(await model.store.storedServices().count == 1)
         #expect(model.revision == 1)   // 画面はこれが変わったら読み直す
 
         await model.refresh()

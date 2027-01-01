@@ -6,7 +6,7 @@ import os
 //
 // 並べる局は番組表と同じ（nasne のチャンネル一覧〔地上〕から、リモコンキーの順。サブチャンネルは番組表の設定に従う。
 // 2026-11-20 に決めた）。それぞれを DLNA のライブの局（`0/video/LiveTuner/DTTB` の item）と、nid・tsid・svid の組で突き合わせる
-// （同じ空間であることは で確かめた）。ライブの局に無い・配信の在りかの無い局は、見られない局として理由を添える。
+// （同じ空間であることは実機で確かめた）。ライブの局に無い・配信の在りかの無い局は、見られない局として理由を添える。
 // 帯域は地上と、受信している台の衛星（地上の後に BS・CS の順に並べる。BS は 2026-11-29、CS は 2026-12-03）。
 // AppKit・SwiftUI に依存させない。
 
@@ -152,7 +152,6 @@ public enum LiveLineup {
         stations.first { $0.channel.remoteControlKey == number && $0.unavailableReason == nil }
     }
 
-    /// ライブを始めるときの局：前に見た局が見られればそれ、無ければ並べている最初の見られる局
     /// 録画中の録画の局（見られる局の中で。録画中の録画が無い・その局が見られなければ nil）。
     /// nasne はチューナーが 1 つで、録画している間は、録画している局しかライブで見られない（ほかの局は配信が 511 で断られた。2026-11-22・Buffalo 製）
     public static func recordingStation(_ titles: [RecordedTitle], in stations: [LiveStation]) -> LiveStation? {
@@ -167,6 +166,7 @@ public enum LiveLineup {
         return nil
     }
 
+    /// ライブを始めるときの局：前に見た局が見られればそれ、無ければ並べている最初の見られる局
     public static func initialStation(last: LiveStationKey?, visible: [LiveStation], all: [LiveStation]) -> LiveStation? {
         if let last, let station = (all + visible).first(where: { $0.key == last }), station.unavailableReason == nil {
             return station

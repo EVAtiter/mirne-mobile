@@ -45,9 +45,9 @@ public enum PlaybackTimingPolicy {
     /// HEAD と GET の頼み直し（511・512。合わせて最大 7 秒）より長くする
     static let liveStartLimit: Duration = .seconds(15)
     /// 先読みがこれより少なくなったら、時計を止めて待つ（90 kHz。0.2 秒）
-    static let stallBelow: Int64 = 18_000
+    static let stallBelow: Int64 = MPEGClock.ticks(rounding: 0.2)
     /// 待っている間、先読みがこれだけ溜まったら再開する（90 kHz。1.5 秒）
-    static let resumeAbove: Int64 = 135_000
+    static let resumeAbove: Int64 = MPEGClock.ticks(rounding: 1.5)
     /// 状態を見に行く間隔
     static let monitorInterval: Duration = .milliseconds(200)
     /// ライブを始めるとき、時計を動かす前に溜める先読み（90 kHz。1.5 秒）。
@@ -55,12 +55,12 @@ public enum PlaybackTimingPolicy {
     /// 先読みが待ちの線（`stallBelow`・0.2 秒）すれすれのまま進み、始めて約 0.2 秒で一度だけ「届くのを待っています」になっていた
     /// （2026-11-20 実機。待つ間に 1.5 秒溜まり、その後は出なかった）。始める前に、待ちから戻るときと同じだけ溜める。
     /// 値は `resumeAbove` と同じだが、ライブの始めの遅れとして別に変えられるように分けておく
-    static let liveStartAhead: Int64 = 135_000
+    static let liveStartAhead: Int64 = MPEGClock.ticks(rounding: 1.5)
     /// 録画を始めるとき（シーク・画質や音声の切り替えの張り直しも）、時計を動かす前に溜める先読み（90 kHz。1.5 秒）。
     /// 再生系は音声が 0.2 秒先まで届いたら始めるが、SIE 製の nasne は始めた直後に届くのが一度途切れ、
     /// 始めて約 0.25 秒で「先読みが尽きたので待つ」になり約 0.23 秒止まっていた（2026-11-25 の診断。7 回の開始のうち 6 回。Buffalo 製は出ない）。
     /// 黒い画面の待ちが少し延びる代わりに、映ってからは止めない。値はライブと同じだが、録画の始めの遅れとして別に変えられるように分けておく
-    static let recordingStartAhead: Int64 = 135_000
+    static let recordingStartAhead: Int64 = MPEGClock.ticks(rounding: 1.5)
     /// 始めている途中に状態を見に行く間隔（先読みが溜まってから時計を動かすまでの遅れの上限。`monitorInterval` の 200 ms だと始まりが最大でそれだけ延びる）
     static let startingMonitorInterval: Duration = .milliseconds(20)
 

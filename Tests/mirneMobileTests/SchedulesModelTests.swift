@@ -42,6 +42,9 @@ private final class FixedSchedules: ScheduleService, Sendable {
     private struct State {
         var list: [RecordSchedule]
         var fails = false
+        /// 一覧を返すまでの間（0 ならすぐ返す）
+        var listDelay: Duration = .zero
+        var listReads = 0
         var conflicts: [RecordSchedule] = []
         var conflictError: NasneError?
         var createError: NasneError?
@@ -60,6 +63,8 @@ private final class FixedSchedules: ScheduleService, Sendable {
     init(_ list: [RecordSchedule] = []) { state = Mutex(State(list: list)) }
     func set(_ list: [RecordSchedule]) { state.withLock { $0.list = list } }
     func setFails(_ fails: Bool) { state.withLock { $0.fails = fails } }
+    var listReads: Int { state.withLock { $0.listReads } }
+    func setListDelay(_ delay: Duration) { state.withLock { $0.listDelay = delay } }
     func setConflicts(_ conflicts: [RecordSchedule]) { state.withLock { $0.conflicts = conflicts } }
     func setConflictError(_ error: NasneError?) { state.withLock { $0.conflictError = error } }
     func setCreateError(_ error: NasneError?) { state.withLock { $0.createError = error } }
@@ -73,7 +78,14 @@ private final class FixedSchedules: ScheduleService, Sendable {
     func setReflectsUpdates(_ reflects: Bool) { state.withLock { $0.reflectsUpdates = reflects } }
 
     func schedules() async throws -> [RecordSchedule] {
-        let (list, fails) = state.withLock { ($0.list, $0.fails) }
+        let (list, fails, delay) = state.withLock { state in
+            state.listReads += 1
+            return (state.list, state.fails, state.listDelay)
+        }
+        if delay > .zero {
+            // 取り消された頼みは、SOAP の部品が「届かない」の誤りにする（`SOAPTransport`）
+            do { try await Task.sleep(for: delay) } catch { throw NasneError.unreachable("soap:X_GetRecordScheduleList", cause: error) }
+        }
         if fails { throw NasneError.unreachable("soap:X_GetRecordScheduleList", cause: URLError(.timedOut)) }
         return list
     }
@@ -281,6 +293,34 @@ struct SchedulesModelTests {
         #expect(error.canRetry)
     }
 
+    @Test("読んでいる途中に画面を離れても（呼んだ仕事が取り消されても）、誤りにせず読み終える")
+    func reloadSurvivesLeavingTheScreen() async throws {
+        let service = FixedSchedules(try schedules(sample))
+        service.setListDelay(.milliseconds(200))
+        let model = SchedulesModel(schedules: service, channels: ChannelCatalog(deviceInfo: NamedChannels()), liveStatus: LiveStatusMonitor(deviceInfo: NamedChannels(), initialLink: .online))
+        let screen = Task { await model.reload() }
+        while model.schedules != .loading { await Task.yield() }
+        screen.cancel()
+        await screen.value
+        #expect(model.schedules.value?.count == 3)
+    }
+
+    @Test("続けて読み直したとき、遅れて失敗した古い読み込みで、新しい一覧を消さない")
+    func olderLoadDoesNotReplaceNewer() async throws {
+        let service = FixedSchedules(try schedules(sample))
+        let model = SchedulesModel(schedules: service, channels: ChannelCatalog(deviceInfo: NamedChannels()), liveStatus: LiveStatusMonitor(deviceInfo: NamedChannels(), initialLink: .online))
+        service.setListDelay(.milliseconds(300))
+        service.setFails(true)
+        let older = Task { await model.reload() }
+        while service.listReads == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        service.setListDelay(.zero)
+        service.setFails(false)
+        await model.reload()
+        #expect(model.schedules.value?.count == 3)
+        await older.value
+        #expect(model.schedules.value?.count == 3)
+    }
+
     @Test("見回り：世代が前と同じなら一覧を読まず、違えば読み込み中を挟まず差し替える。まだ読んでいなければ何もしない。選んだ予約は無くなれば外す")
     func refreshWhenGenerationChanges() async throws {
         let service = FixedSchedules(try schedules(sample))
@@ -426,6 +466,17 @@ struct SchedulesModelTests {
         #expect(ScheduleTiming.upcoming.allowsDeletion)
         #expect(!ScheduleTiming.recording.allowsDeletion)
         #expect(ScheduleTiming.ended.allowsDeletion)
+    }
+
+    @Test("削除を押せるのは、つながっていて、予約のシートで変更を送っておらず、変え終わってもいないとき")
+    func deletionWhileEditing() {
+        #expect(ScheduleDeletion.isAllowed(timing: .upcoming, edit: nil, isOnline: true))
+        #expect(ScheduleDeletion.isAllowed(timing: .upcoming, edit: .editing, isOnline: true))
+        #expect(!ScheduleDeletion.isAllowed(timing: .upcoming, edit: .sending, isOnline: true))
+        #expect(!ScheduleDeletion.isAllowed(timing: .upcoming, edit: .finished(reflected: true), isOnline: true))
+        #expect(!ScheduleDeletion.isAllowed(timing: .upcoming, edit: .missing, isOnline: true))
+        #expect(!ScheduleDeletion.isAllowed(timing: .upcoming, edit: .editing, isOnline: false))
+        #expect(!ScheduleDeletion.isAllowed(timing: .recording, edit: nil, isOnline: true))
     }
 
 }

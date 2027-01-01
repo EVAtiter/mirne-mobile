@@ -62,8 +62,6 @@ public struct HDDSummary: Sendable, Equatable, Identifiable {
 public struct StatusSummary: Sendable, Equatable {
     /// 録画中の番組名（録画の一覧の recordingFlag から）
     public var recordingTitles: [String]
-    /// 選局の状態（`tuningStatus.status` の生の値。意味は未確定なので数のまま出す）
-    public var tuningStatus: Int?
     /// お知らせ（CA と EMM。中身が無ければ空）
     public var messages: [String]
 }
@@ -84,6 +82,8 @@ public final class InfoModel {
     private let liveStatus: LiveStatusMonitor?
     /// 今の値を読んだときの世代と状態の並び（読めなかったら nil）
     @ObservationIgnored private var knownSignature: [Int?]?
+    /// 録画中の番組名を読んだときの、録画の始まり・終わりで変わるもの（`recordingSignature`）と、その番組名
+    @ObservationIgnored private var knownRecording: (signature: [Int?], titles: [String])?
 
     public init(services: NasneServices, liveStatus: LiveStatusMonitor? = nil) {
         self.services = services
@@ -92,6 +92,13 @@ public final class InfoModel {
 
     /// 見回りが最後に読んだ、情報の画面に出すものの世代と状態の並び（これが変わったら `refreshIfChanged` を呼ぶ）
     public var observedSignature: [Int?]? { liveStatus?.generations?.info }
+
+    /// 録画の始まり・終わりで変わるもの：情報の画面の並び（録画の一覧の世代・選局の状態など）と、予約の一覧の世代
+    /// （録画が始まる時刻に進む）。録画の一覧の世代が読めなければ nil（変わったかが分からない）
+    private var recordingSignature: [Int?]? {
+        guard let generations = liveStatus?.generations, generations.recordings != nil else { return nil }
+        return generations.info + [generations.schedules]
+    }
 
     /// 見回りで読み直す。世代と状態の並びが、前に読んだときと違うときだけ、読み込み中を挟まずに全部の区画を読み直す。
     /// まだ読んでいない・読んでいる途中は何もしない
@@ -131,18 +138,24 @@ public final class InfoModel {
         let services = services
         // 状態は見回りが最後に読んだ集約ステータスを使う（見回りが無い・まだ読めていなければ、ここで読む）
         let latestStatus = liveStatus?.latestStatus
+        // 録画中の番組名は録画の一覧を全部読んで探すので重い。決まった間の読み直しでは、前に読んだときから録画の始まり・終わりで
+        // 変わるものが変わっていなければ、前の番組名を使う（世代は一覧より先に控える。読んでいる間に変わったら次に読み直す）
+        let signature = recordingSignature
+        let knownTitles = if quietly, let knownRecording, knownRecording.signature == signature { knownRecording.titles } else { [String]?.none }
         // 読めた区画から出す。「状態」は録画中の番組を探すために録画の一覧を全部読むので遅く、ほかの区画を待たせない
         // （前は並べて読んでも出すのは順に待ったので、「録画の失敗」が「状態」を待っていた。2026-11-21）
         await withTaskGroup(of: InfoSectionResult.self) { group in
             group.addTask { .device(await Self.capture { try await Self.loadDevice(services) }) }
             group.addTask { .hdds(await Self.capture { try await Self.loadHDDs(services) }) }
-            group.addTask { .status(await Self.capture { try await Self.loadStatus(services, latest: latestStatus) }) }
+            group.addTask { .status(await Self.capture { try await Self.loadStatus(services, latest: latestStatus, recordingTitles: knownTitles) }) }
             group.addTask { .recNg(await Self.capture { try await services.deviceInfo.recNgList() }) }
             for await result in group {
                 switch result {
                 case .device(let value): device = Self.merge(device, value, quietly: quietly)
                 case .hdds(let value): hdds = Self.merge(hdds, value, quietly: quietly)
-                case .status(let value): status = Self.merge(status, value, quietly: quietly)
+                case .status(let value):
+                    status = Self.merge(status, value, quietly: quietly)
+                    if let signature, let titles = value.value?.recordingTitles { knownRecording = (signature, titles) }
                 case .recNg(let value): recNg = Self.merge(recNg, value, quietly: quietly)
                 }
             }
@@ -198,12 +211,15 @@ public final class InfoModel {
         return summaries
     }
 
-    /// `latest` は見回りが最後に読んだ集約ステータス（無ければ nasne から読む）
-    nonisolated static func loadStatus(_ services: NasneServices, latest: LiveStatus? = nil) async throws -> StatusSummary {
+    /// `latest` は見回りが最後に読んだ集約ステータス、`recordingTitles` は分かっている録画中の番組名（どちらも無ければ nasne から読む）
+    nonisolated static func loadStatus(_ services: NasneServices, latest: LiveStatus? = nil,
+                                       recordingTitles: [String]? = nil) async throws -> StatusSummary {
         let live = if let latest { latest } else { try await services.deviceInfo.liveStatus() }
         // 録画中は録画の一覧の recordingFlag で見る（DIDL は要らないので取らない）
-        let recording = try await services.titles.titles(withMetadata: false).filter(\.isRecording).map(\.title)
-        return StatusSummary(recordingTitles: recording, tuningStatus: live.tuningStatus,
+        let recording = if let recordingTitles { recordingTitles } else {
+            try await services.titles.titles(withMetadata: false).filter(\.isRecording).map(\.title)
+        }
+        return StatusSummary(recordingTitles: recording,
                              messages: live.caMessages + live.emmMessages)
     }
 }

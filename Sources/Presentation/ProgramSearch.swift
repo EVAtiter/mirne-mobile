@@ -73,19 +73,12 @@ public struct ProgramSearchIndex: Sendable {
     public func results(for query: String, now: Date, genre: ((ProgramGenre?) -> Bool)? = nil) -> [Result] {
         guard let word = SearchText.word(query) else { return [] }
         return entries.lazy
-            .filter { Self.isUpcoming($0.result.event, now: now) && $0.folded.range(of: word, options: .literal) != nil && (genre?($0.result.event.genre) ?? true) }
+            .filter { $0.result.event.isOnAirOrUpcoming(at: now) && $0.folded.range(of: word, options: .literal) != nil && (genre?($0.result.event.genre) ?? true) }
             .map(\.result)
     }
 
     /// 番組名と短い説明のつなぎ（語が番組名の終わりと説明の始まりをまたいで当たらないよう、放送の文字に出ない字を挟む）
     static let fieldSeparator = "\u{0}"
-
-    /// 放送中かこれからか（終わりの分からない番組は、始まりが今より後のときだけ）
-    static func isUpcoming(_ event: BroadcastEvent, now: Date) -> Bool {
-        if let end = event.end { return end > now }
-        if let start = event.start { return start > now }
-        return false
-    }
 
     /// 結果の行の日時「11/25(水) 18:00〜18:30」
     public static func timeText(_ event: BroadcastEvent) -> String {

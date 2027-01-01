@@ -20,7 +20,7 @@ public final class RecordingsModel {
         case genre
     }
 
-    /// まとめる・まとめないの選択を保存する鍵（UserDefaults。：既定はまとめない）
+    /// まとめる・まとめないの選択を保存する鍵（UserDefaults。既定はまとめない）
     public static let groupsByNameKey = "recordingsGroupedByName"
 
     public private(set) var titles = Loadable<[RecordedTitle]>.idle
@@ -51,7 +51,16 @@ public final class RecordingsModel {
     /// 出している一覧が保存した一覧で、この起動ではまだ nasne から取り直せていないか（その間は再生させない）
     public private(set) var isShowingSavedList = false
     /// nasne から録画一覧を取り直している途中か（1 段目。この間は再生・削除・保護を待つ）
-    public private(set) var isRefreshing = false
+    public private(set) var isRefreshing = false {
+        didSet {
+            guard !isRefreshing else { return }
+            let waiters = refreshWaiters
+            refreshWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+    }
+    /// 今の取り直しが終わるのを待っているもの（`reload` の `waitsForCurrent`）
+    @ObservationIgnored private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
     /// 今の取り直しが見回りからのものか（知らせの帯に「更新しています」を出さない）
     public private(set) var isRefreshingAutomatically = false
     /// 取り直していることを知らせの帯に出すか（見回りからの取り直しは出さない）
@@ -104,9 +113,11 @@ public final class RecordingsModel {
 
     /// 見回りで読み直す。録画の一覧の世代が前に一覧を読んだときと違うとき（世代が読めないときは `RecordingsRefresh.fallbackInterval` ごと）だけ、
     /// 1 段目（録画一覧と新しい録画の番組の情報）を読み直す。局の一覧は読み直さず、2 段目（全件の番組の情報。約 11 秒）は、
-    /// 新しい録画が多くて 1 件ずつ補えなかったときだけ読む。まだ一覧を出していない・取り直している途中は何もしない
+    /// 新しい録画が多くて 1 件ずつ補えなかったときだけ読む。まだ一覧を出していない・取り直している途中は何もしない。
+    /// 削除・保護の切り替えの途中も読まない（変える前の一覧を読むと、変わったかの確かめがそれを見てしまう）。
+    /// 世代は覚えないので、次に呼ばれたときに読む
     public func refreshIfChanged() async {
-        guard liveStatus.allowsNasneRequests, titles.value != nil, !isRefreshing else { return }
+        guard liveStatus.allowsNasneRequests, titles.value != nil, !isRefreshing, deletingID == nil, protectingID == nil else { return }
         guard tracker.needsRefresh(observed: observedGeneration, now: now()) else { return }
         await reload(waitsForMetadata: false, automatic: true)
     }
@@ -137,8 +148,37 @@ public final class RecordingsModel {
     /// nasne に届かないか（つながっていない間は再生・削除・保護をさせない。2026-11-24）
     public var isOffline: Bool { !liveStatus.allowsNasneRequests }
 
+    /// 一覧の並べ替え・絞り込み・まとめ方を決めるもの全部。画面は 1 回の描き直しに何度も一覧を読み、選んだ行が変わるだけでも描き直すので、
+    /// これが前と同じなら前の結果を使う（数百件で、まとめの名前を決めるだけで約 24 ミリ秒かかる）。
+    /// いつも全部を読むので、前の結果を返すときも、画面はどれかが変われば描き直す。配列と辞書は同じ実体なら中を比べずに済む
+    private struct ArrangementKey: Equatable {
+        var titles: [RecordedTitle]
+        var searchText: String
+        var viewingFilter: ViewingFilter
+        var sortOrder: SortOrder
+        var channelOrder: [Int: Int]
+        /// 手元の視聴の記録（使わない並べ方では nil。再生の間に変わるので、要らないときに描き直さないため）
+        var records: [ViewingKey: ViewingRecord]?
+    }
+
+    private func arrangementKey(usesViewing: Bool) -> ArrangementKey {
+        ArrangementKey(titles: titles.value ?? [], searchText: searchText, viewingFilter: viewingFilter, sortOrder: sortOrder,
+                       channelOrder: channelOrder, records: usesViewing ? viewing?.records : nil)
+    }
+
+    @ObservationIgnored private var arranged: (key: ArrangementKey, titles: [RecordedTitle])?
+    @ObservationIgnored private var grouped: (key: ArrangementKey, groups: [RecordingGroup])?
+    /// まとめの名前（全部の録画だけで決まるので、検索の文字や視聴の記録が変わっても使い回せる）
+    @ObservationIgnored private var groupNames: (titles: [RecordedTitle], names: [RecordedTitle.ID: String])?
+
     /// 並べ替えと絞り込みをした一覧
-    public var visibleTitles: [RecordedTitle] { arrange(titles.value ?? []) }
+    public var visibleTitles: [RecordedTitle] {
+        let key = arrangementKey(usesViewing: viewingFilter != .all)
+        if let arranged, arranged.key == key { return arranged.titles }
+        let titles = arrange(key.titles)
+        arranged = (key, titles)
+        return titles
+    }
 
     /// 絞り込んで並べ替える
     func arrange(_ all: [RecordedTitle]) -> [RecordedTitle] {
@@ -147,14 +187,32 @@ public final class RecordingsModel {
 
     /// まとめて見せる一覧。まとめの名前は絞り込む前の全部の録画で決め、絞り込みはまとめの中の録画に効かせる。
     /// 当てはまる録画の無いまとめは出さない。まとめの順は、中の先頭の録画の順
-    public var visibleGroups: [RecordingGroup] { groups(titles.value ?? []) }
+    public var visibleGroups: [RecordingGroup] {
+        // 未再生の件数に視聴の記録を使う
+        let key = arrangementKey(usesViewing: true)
+        if let grouped, grouped.key == key { return grouped.groups }
+        let names: [RecordedTitle.ID: String]
+        if let groupNames, groupNames.titles == key.titles {
+            names = groupNames.names
+        } else {
+            names = RecordingNameGrouping.groupNames(key.titles)
+            groupNames = (key.titles, names)
+        }
+        let groups = groups(visibleTitles, names: names)
+        grouped = (key, groups)
+        return groups
+    }
 
     /// 全部の録画でまとめの名前を決め、絞り込んで並べ替えた録画をまとめる
     func groups(_ all: [RecordedTitle]) -> [RecordingGroup] {
-        let names = RecordingNameGrouping.groupNames(all)
+        groups(arrange(all), names: RecordingNameGrouping.groupNames(all))
+    }
+
+    /// 並べ替えた録画を、まとめの名前（録画の ID → 名前）でまとめる
+    private func groups(_ arranged: [RecordedTitle], names: [RecordedTitle.ID: String]) -> [RecordingGroup] {
         var order: [String] = []
         var members: [String: [RecordedTitle]] = [:]
-        for title in arrange(all) {
+        for title in arranged {
             let name = names[title.id] ?? title.title
             if members[name] == nil { order.append(name) }
             members[name, default: []].append(title)
@@ -225,9 +283,14 @@ public final class RecordingsModel {
     ///
     /// 一覧をまだ出していなければ、保存した一覧があればそれを先に出す。1 段目に失敗したら、一覧はそのままにして `refreshError` を立てる
     /// （出していなければ失敗を出す）。`waitsForMetadata` が偽なら 2 段目を待たずに返る（削除の後の読み直し）
-    /// `automatic` は見回りからの読み直し（局の一覧を読み直さず、2 段目は要るときだけ）
-    public func reload(waitsForMetadata: Bool = true, automatic: Bool = false) async {
-        guard !isRefreshing else { return }
+    /// `automatic` は見回りからの読み直し（局の一覧を読み直さず、2 段目は要るときだけ）。
+    /// 取り直している途中に呼ばれたら何もしない。`waitsForCurrent` が真なら、それが終わるのを待ってから読み直す
+    /// （nasne を変えた後の読み直し。走っている取り直しは、変える前の一覧を読んでいるかもしれない）
+    public func reload(waitsForMetadata: Bool = true, automatic: Bool = false, waitsForCurrent: Bool = false) async {
+        while isRefreshing {
+            guard waitsForCurrent else { return }
+            await withCheckedContinuation { refreshWaiters.append($0) }
+        }
         // つながっていない間は nasne から読まず、保存した一覧があればそれだけを出す（つながったら読み直す）
         guard liveStatus.allowsNasneRequests else {
             await showSavedListIfEmpty()
@@ -396,7 +459,7 @@ public final class RecordingsModel {
             failure = ErrorText.present(error)
         }
         // 消えたかは録画一覧（1 段目）で確かめる。全件の番組の情報は待たない
-        await reload(waitsForMetadata: false)
+        await reload(waitsForMetadata: false, waitsForCurrent: true)
         if let failure { return failure }
         if let refreshError { return refreshError }
         if titles.value?.contains(where: { $0.id == title.id }) == true { return RecordingDeletion.stillListed }
@@ -515,7 +578,7 @@ public enum RecordingDeletion {
 
 /// nasne に届かないときの、録画の操作を押せない理由（再生・削除・保護で同じ文言）
 public enum RecordingOffline {
-    public static let text = "nasne が見つかりません。つながると操作できます"
+    public static let text = "\(MainNotice.offlineTitle)。つながると操作できます"
 }
 
 /// 録画の保護の切り替えの決まり（画面と試験で同じものを使う）
@@ -571,10 +634,9 @@ public enum RecordingProtection {
         message: "ほかの機器で削除されたかもしれません。一覧を更新して確かめてください。")
 }
 
-/// ジャンルの並び（ARIB STD-B10 の大分類の順。DIDL の `upnp:genre` はこの名前で届く。2026-11-20 実機）
+/// 録画のジャンルの並び（ARIB の大分類の順）
 public enum RecordingGenreOrder {
-    public static let names = ["ニュース／報道", "スポーツ", "情報／ワイドショー", "ドラマ", "音楽", "バラエティ", "映画",
-                               "アニメ／特撮", "ドキュメンタリー／教養", "劇場／公演", "趣味／教育", "福祉", "その他"]
+    static let names = ProgramGenreCategory.allCases.map(\.name)
 
     /// 並びの番号。知らない名前は「その他」の後、ジャンルの無い録画はさらに後
     public static func rank(_ genre: String?) -> Int {

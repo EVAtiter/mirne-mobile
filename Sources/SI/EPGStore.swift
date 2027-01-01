@@ -56,7 +56,7 @@ public final class EPGStore: @unchecked Sendable {
     /// ジャンルの列が無い版
     static let schemaVersionWithoutGenre: Int32 = 1
 
-    private let queue = DispatchQueue(label: "com.slack-kingdom.mirne-mobile.epg")
+    private let queue = DispatchQueue(label: "\(AppLog.subsystem).epg")
     /// SQLite の接続。何度も流す文は準備した文を使い回す（`reuse: true`。番組 1 つごとに準備し直さない）。`queue` の中だけで触る
     private let database: SQLiteDatabase
     /// 最後に終わった番組を掃除した時刻（届いた時刻の基準）。`queue` の中だけで触る
@@ -203,14 +203,17 @@ public final class EPGStore: @unchecked Sendable {
         return coverage
     }
 
-    /// 番組表を持っているサービス（ネットワーク・TS・サービスの ID）
-    public func storedServices() -> [(networkID: Int, transportStreamID: Int, serviceID: Int)] {
-        queue.sync {
-            var services: [(Int, Int, Int)] = []
-            try? database.query("SELECT network_id, transport_stream_id, service_id FROM services ORDER BY network_id, transport_stream_id, service_id", []) { row in
-                services.append((Int(sqlite3_column_int(row, 0)), Int(sqlite3_column_int(row, 1)), Int(sqlite3_column_int(row, 2))))
+    /// 番組表を持っているサービス（ネットワーク・TS・サービスの ID）。
+    /// 呼ぶ側（メインスレッド）を止めずに待つ（保存の途中なら、それが終わるまで返らない）
+    public func storedServices() async -> [(networkID: Int, transportStreamID: Int, serviceID: Int)] {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                var services: [(networkID: Int, transportStreamID: Int, serviceID: Int)] = []
+                try? database.query("SELECT network_id, transport_stream_id, service_id FROM services ORDER BY network_id, transport_stream_id, service_id", []) { row in
+                    services.append((Int(sqlite3_column_int(row, 0)), Int(sqlite3_column_int(row, 1)), Int(sqlite3_column_int(row, 2))))
+                }
+                continuation.resume(returning: services)
             }
-            return services.map { (networkID: $0.0, transportStreamID: $0.1, serviceID: $0.2) }
         }
     }
 
@@ -218,16 +221,15 @@ public final class EPGStore: @unchecked Sendable {
     public func saveLogos(_ logos: [Int: Data], broadcastingType: Int, receivedAt: Date) {
         queue.async { [self] in
             do {
-                try database.execute("BEGIN", [])
-                try database.execute("DELETE FROM logos WHERE broadcasting_type = ?", [.int(broadcastingType)])
-                for (serviceID, png) in logos {
-                    try database.execute("INSERT INTO logos (broadcasting_type, service_id, png, received) VALUES (?, ?, ?, ?)",
-                                         [.int(broadcastingType), .int(serviceID), .blob(png), .double(receivedAt.timeIntervalSince1970)],
-                                         reuse: true)
+                try database.transaction {
+                    try database.execute("DELETE FROM logos WHERE broadcasting_type = ?", [.int(broadcastingType)])
+                    for (serviceID, png) in logos {
+                        try database.execute("INSERT INTO logos (broadcasting_type, service_id, png, received) VALUES (?, ?, ?, ?)",
+                                             [.int(broadcastingType), .int(serviceID), .blob(png), .double(receivedAt.timeIntervalSince1970)],
+                                             reuse: true)
+                    }
                 }
-                try database.execute("COMMIT", [])
             } catch {
-                try? database.execute("ROLLBACK", [])
                 // 誤りの文面は番組表の保存と同じもの（ファイルの誤り。nasne の秘密は入らない）
                 Self.logger.error("局のロゴを保存できない: \(error.localizedDescription, privacy: .public)")
             }

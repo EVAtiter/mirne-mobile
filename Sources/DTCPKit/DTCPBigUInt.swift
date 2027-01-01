@@ -82,14 +82,6 @@ struct DTCPBigUInt: Sendable, Hashable, Comparable, CustomStringConvertible {
         return out
     }
 
-    /// 64 ビットに収まるときの値
-    var uint64Value: UInt64? {
-        guard limbs.count <= 2 else { return nil }
-        let low = UInt64(limbs.first ?? 0)
-        let high = limbs.count > 1 ? UInt64(limbs[1]) : 0
-        return high << 32 | low
-    }
-
     var description: String {
         guard let bytes = bytes(length: max(1, (bitLength + 7) / 8)) else { return "?" }
         return DTCPBytes.hex(bytes)

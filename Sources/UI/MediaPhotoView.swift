@@ -9,6 +9,10 @@ struct MediaPhotoView: View {
     @State private var scale: CGFloat = 1
     /// つまんでいる間の倍率（指を離したら `scale` に掛ける）
     @GestureState private var pinch: CGFloat = 1
+    @State private var image = MediaPhotoImageModel()
+    /// 写真を出す所の大きさ（画面に合う大きさで開くため）
+    @State private var viewSize = CGSize.zero
+    @Environment(\.displayScale) private var displayScale
 
     init(album: MediaPhotoAlbum) {
         self.album = album
@@ -17,24 +21,31 @@ struct MediaPhotoView: View {
 
     private var photo: MediaPhoto? { album.photos.indices.contains(index) ? album.photos[index] : nil }
 
+    /// 今出すのに要る画像（つまみ始めたら元の画素数で開く）
+    private var request: PhotoImageRequest? {
+        photo.flatMap { PhotoImageRequest(url: $0.url, viewSize: viewSize, displayScale: displayScale, isZoomed: scale > 1 || pinch > 1) }
+    }
+
     var body: some View {
         ZStack {
             Color.black
             if let photo {
-                AsyncImage(url: photo.url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFit()
+                Group {
+                    switch image.state(for: photo.url) {
+                    case .loaded(let image):
+                        Image(decorative: image, scale: 1).resizable().scaledToFit()
                             .scaleEffect(min(max(scale * pinch, MediaPhotoLayout.minimumScale), MediaPhotoLayout.maximumScale))
-                    case .failure:
+                    case .failed:
                         Label("写真を読み込めませんでした", systemImage: "exclamationmark.triangle").foregroundStyle(.white)
-                    default:
+                    case .loading:
                         ProgressView().tint(.white)
                     }
                 }
                 .id(photo.url)
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewSize = $0 }
+        .task(id: request) { if let request { await image.show(request) } }
         .contentShape(Rectangle())
         .gesture(MagnifyGesture()
             .updating($pinch) { value, state, _ in state = value.magnification }

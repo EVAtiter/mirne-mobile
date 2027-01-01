@@ -18,7 +18,7 @@ struct InfoView: View {
                 form
             }
         }
-        .navigationTitle("情報")
+        .navigationTitle(MainSection.info.title)
         // 見回り（MainView が回す）が読んだ世代や選局の状態が変わったら読み直す
         .onChange(of: model.observedSignature) { Task { await model.refreshIfChanged() } }
         // HDD の使用量など世代に出ない変化のために、開いていて前面にある間は決まった間で読み直す
@@ -47,7 +47,7 @@ struct InfoView: View {
     /// オフラインのとき：値の代わりに出す（前の値は古いので出さない）。探している間は押せない
     private var offline: some View {
         ContentUnavailableView {
-            Label("nasne が見つかりません", systemImage: InfoOfflineSymbol.name)
+            Label(MainNotice.offlineTitle, systemImage: InfoOfflineSymbol.name)
         } description: {
             Text("電源と、\(DeviceWording.thisDevice) が nasne と同じネットワークにつながっているかを確かめてください。")
         } actions: {

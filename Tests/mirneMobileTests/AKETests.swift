@@ -294,6 +294,26 @@ private let testWait: Duration = .seconds(10)
         }
         try await source.value
     }
+
+    @Test("認証の途中で nasne が黙ったまま取り消すと、接続を閉じてすぐに戻る")
+    func cancellingWhileTheSourceIsSilentReturnsAtOnce() async throws {
+        let (clientConnection, _) = await FakeAKEConnection.makePair()
+        let client = try makeClient(connection: clientConnection, srmStore: DTCPMemorySRMStore(authorityKeys: testAuthority))
+        let connecting = Task { try await client.connect(host: host, port: port) }
+        // CHALLENGE を送って、答えを待っているところで取り消す
+        while await clientConnection.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        connecting.cancel()
+        // 戻らないときに試験ごと止まらないよう、上限で受信を起こす（起こしたら失敗）
+        let rescued = Mutex(false)
+        let rescue = Task {
+            try await Task.sleep(for: testWait)
+            rescued.withLock { $0 = true }
+            await clientConnection.close()
+        }
+        await #expect(throws: CancellationError.self) { _ = try await connecting.value }
+        rescue.cancel()
+        #expect(!rescued.withLock { $0 })
+    }
 }
 
 @Suite struct DTCPDiagnosticsAuditTests {

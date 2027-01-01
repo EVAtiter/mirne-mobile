@@ -139,10 +139,6 @@ public enum ProgramGuideRefreshState: Sendable, Equatable {
     /// 取り直した（`changed` が false なら、版数表が同じで EPGGet を送らなかった）
     case updated(at: Date, changed: Bool)
     case failed(ErrorPresentation)
-
-    public var isRunning: Bool {
-        self == .checking || self == .fetching
-    }
 }
 
 #if DEBUG
@@ -262,7 +258,7 @@ public final class ProgramGuideModel {
             let digest = Self.digest(table)
             // 版数表の局のうち、番組表を持っている局の数（地上と BS は同じファイルなので、この版数表の局で数える）
             let tableServices = Set(EPGFormat.services(inVersionTable: table).map(\.key))
-            let stored = store.storedServices().filter {
+            let stored = await store.storedServices().filter {
                 tableServices.contains(EPGStore.ServiceKey(networkID: $0.networkID, transportStreamID: $0.transportStreamID, serviceID: $0.serviceID))
             }.count
             if digest == versions.load(), stored > 0 {
@@ -288,11 +284,11 @@ public final class ProgramGuideModel {
         }
     }
 
-    /// 版数表の要約（SHA-256 の 16 進）
     /// 版数表の読み方の版。控えの値の頭に付け、読み方を変えたら上げて、版数表が前と同じでも一度取り直させる。
     /// 2：flags でレコードの長さが変わる読み方にした（2026-11-21。前の読み方では地上の 7 局を読んでいなかった）
     static let versionTableReadingRevision = 2
 
+    /// 版数表の要約（読み方の版と、SHA-256 の 16 進）
     static func digest(_ table: Data) -> String {
         "r\(versionTableReadingRevision):" + SHA256.hash(data: table).map { String(format: "%02x", $0) }.joined()
     }

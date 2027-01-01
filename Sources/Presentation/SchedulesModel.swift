@@ -36,6 +36,9 @@ public final class SchedulesModel {
     private let now: @Sendable () -> Date
     /// 読み直すかの判断（前に一覧を読んだときの世代と時刻）
     @ObservationIgnored private var tracker = ListRefreshTracker(fallbackInterval: SchedulesRefresh.fallbackInterval)
+    /// `reload` の読み込みを始めた回数と、そのうち結果を出した最も新しいもの（続けて読み直したとき、遅れて終わった古い結果で上書きしない）
+    @ObservationIgnored private var startedLoads = 0
+    @ObservationIgnored private var shownLoad = 0
 
     /// `satelliteChannels` は衛星の局の一覧（BS・CS の順）、`receives` はその放送の種類を受信しているか
     public init(schedules: any ScheduleService, channels: ChannelCatalog, satelliteChannels: [ChannelCatalog] = [],
@@ -70,20 +73,33 @@ public final class SchedulesModel {
         ServiceName.lookup(channel, in: catalogs.flatMap { $0.channels.value ?? [] }) ?? "サービス \(channel.serviceIDHex)"
     }
 
-    /// 読み込み直す（選んでいた予約は、まだあれば選んだまま）。局名は読めていなければ一緒に読む
+    /// 読み込み直す（選んでいた予約は、まだあれば選んだまま）。局名は読めていなければ一緒に読む。
+    /// 読み込みは画面の仕事（`.task`）から切り離す：読んでいる途中にほかの画面へ移ると画面の仕事は取り消され、
+    /// 取り消しが「届かない」の誤りになって一覧が消える（一覧はほかの画面でも使うので、そのまま読み終える）
     public func reload() async {
         // つながっていない間は読まない（前に読んだ一覧を出したまま）
         guard liveStatus.isOnline else { return }
+        await Task { await load() }.value
+    }
+
+    private func load() async {
+        startedLoads += 1
+        let number = startedLoads
         schedules = .loading
         async let names: Void = catalog.load()
         // 世代は一覧より先に控える（読んでいる間に変わったら、次の見回りで世代の違いとして見つかる。
         // 見回りの世代が少し古くても、一度余分に読み直すだけ）
         let generation = observedGeneration
+        let result: Loadable<[RecordSchedule]>
         do {
-            schedules = .loaded(try await service.schedules())
-            noteListRead(generation: generation)
+            result = .loaded(try await service.schedules())
         } catch {
-            schedules = .failed(ErrorText.present(error))
+            result = .failed(ErrorText.present(error))
+        }
+        if number > shownLoad {
+            shownLoad = number
+            schedules = result
+            if case .loaded = result { noteListRead(generation: generation) }
         }
         await names
         dropMissingSelection()
@@ -163,8 +179,17 @@ public enum ScheduleTiming: Sendable, Equatable {
     }
 
     /// 削除を出すか。録画中の予約は削除を出さず、録画を止めるボタンを出す（録画中の予約に削除〔SOAP〕を送ったときの振る舞いは測っていない）。
-    /// 予約のシート・Mac のメニュー（⌘⌫）・その頼みを受ける側の全部がこれを見る
+    /// 押せるかは、つながりなども合わせて `ScheduleDeletion.isAllowed` で決める
     public var allowsDeletion: Bool { self != .recording }
+}
+
+/// 予約の削除を押せるか（予約のシート・Mac のメニューの ⌘⌫・その頼みを受ける側の全部がこれを見る）
+public enum ScheduleDeletion {
+    /// 録画中の予約は消さない・つながっていないときは押せない・予約のシートで変更を送っている間と変え終わった後は押せない。
+    /// `edit` は開いている予約のシートの状態（開いていなければ nil）
+    public static func isAllowed(timing: ScheduleTiming, edit: ScheduleEditModel.Phase?, isOnline: Bool) -> Bool {
+        timing.allowsDeletion && isOnline && edit != .sending && edit?.isFinished != true
+    }
 }
 
 extension Channel {
@@ -466,6 +491,14 @@ public final class ScheduleEditModel {
         case missing
         /// 送れなかった。`mayHaveChanged` は、届かなかったなどで、変わったかが分からないとき
         case failed(ErrorPresentation, mayHaveChanged: Bool)
+
+        /// 変え終わった（または予約が無くなった）か
+        public var isFinished: Bool {
+            switch self {
+            case .finished, .missing: true
+            default: false
+            }
+        }
     }
 
     public let original: RecordSchedule

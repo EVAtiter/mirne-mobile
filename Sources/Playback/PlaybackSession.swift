@@ -200,7 +200,16 @@ final class PlaybackSession: @unchecked Sendable {
         let srm = DTCPMemorySRMStore()
         let session = try await AKEClient(credentials: credentials, srmStore: srm, diagnostics: diagnostics)
             .connect(host: endpoint.akeHost, port: endpoint.akePort)
-        _ = try await session.waitFirstExchangeKey()
+        do {
+            _ = try await withTaskCancellationHandler { try await session.waitFirstExchangeKey() } onCancel: {
+                // 鍵の待ちは取り消しでは終わらないので、閉じて終わらせる（やめた再生が待ちの上限まで残らないように）
+                Task { await session.close() }
+            }
+        } catch {
+            // まだ `keySource` に渡していないセッションなので、ここで閉じる（止めるときには閉じられない）
+            await session.close()
+            throw error
+        }
         // 認証し直すときは HEAD から取り直す（使い回す間に飛んだ先で AKE のポートが変わっていてもよいように）
         let keySource = DTCPKeySource(session: session, diagnostics: diagnostics) {
             let fresh = try await DTCPContentHTTP.endpoint(of: url, client: client)

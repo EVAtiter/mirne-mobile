@@ -6,7 +6,8 @@ import UIKit
 ///
 /// 裏へ回ったら、再生を止めて nasne との接続を閉じ（位置は覚える。ライブはチューナーを放す）、映像も描かない。
 /// 前へ戻ったら描き直し、裏へ回るときに再生していたなら、止めた位置から張り直す。
-/// 電話・Siri などで音が割り込まれたら一時停止する（終わっても自動では再開しない。動画のアプリと同じ）
+/// 電話・Siri などで音が割り込まれたら一時停止する（終わっても自動では再開しない。動画のアプリと同じ）。
+/// イヤホンを抜いた・つながりが切れたときも一時停止する（スピーカーから音を出さない。つなぎ直しても自動では再開しない）
 @MainActor
 final class PlatformEnvironment {
     private var observers: [NSObjectProtocol] = []
@@ -45,6 +46,19 @@ final class PlatformEnvironment {
                     let playing = playback.state.isAdvancing
                     self.logger.notice("音が割り込まれた（再生の状態 \(String(describing: playback.state), privacy: .public)）")
                     if playing { playback.pause() }
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
+                let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+                    .flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+                let previous = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+                let removed = AudioOutputLoss.isEarphoneRemoved(reason: reason, previousOutputs: previous?.outputs.map(\.portType) ?? [])
+                MainActor.assumeIsolated {
+                    guard let self, removed else { return }
+                    self.logger.notice("イヤホンが外れた（再生の状態 \(String(describing: playback.state), privacy: .public)）")
+                    // 裏にいる間に外れたら、前へ戻っても自動では再開しない
+                    self.resumesOnForeground = false
+                    playback.pauseNowOrWhenStarted()
                 }
             },
         ]

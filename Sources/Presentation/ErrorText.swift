@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // 誤りを画面の文言に直す変換表。
 //
@@ -27,17 +28,33 @@ public struct ErrorPresentation: Sendable, Equatable {
     }
 }
 
+/// 知らせの文言で、アプリを動かしている端末を指す言い方（「この Mac」「この iPhone」「この iPad」）。
+/// 言い方は OS ごとの画面の部品（`DeviceWording.thisDevice`）が持ち、ここは画面の部品に依存しないので、アプリの起動の最初に渡してもらう
+public enum ThisDevice {
+    private static let stored = Mutex("この端末")
+
+    public static var name: String {
+        get { stored.withLock { $0 } }
+        set { stored.withLock { $0 = newValue } }
+    }
+}
+
 public enum ErrorText {
-    /// NasneError の鍵 → 題と説明。鍵を足したら、ここにも足す（試験 `ErrorTextTests` が漏れを見つける）
-    static let nasneMessages: [String: (title: String, message: String)] = [
-        "error.unreachable": ("nasne に届きません",
-                              "nasne の電源と、この Mac が同じネットワークにつながっているかを確かめてください。"),
+    /// nasne に届かないときの説明（一覧・操作と再生で同じ）
+    private static var checkNetwork: String {
+        "nasne の電源と、\(ThisDevice.name) が同じネットワークにつながっているかを確かめてください。"
+    }
+
+    /// NasneError の鍵 → 題と説明。鍵を足したら、ここにも足す（試験 `ErrorTextTests` が漏れを見つける）。
+    /// 端末の言い方（`ThisDevice.name`）が入るので、固定の値にせず、そのつど作る
+    static var nasneMessages: [String: (title: String, message: String)] { [
+        "error.unreachable": ("nasne に届きません", checkNetwork),
         "error.http": ("nasne が受け付けませんでした",
                        "時間を置いてもう一度試してください。"),
         "error.notImplemented": ("この nasne では使えない機能です",
                                  "nasne のシステムソフトウェアが対応していない可能性があります。"),
-        "error.clientNotAllowed": ("この Mac は nasne に許可されていません",
-                                   "nasne HOME のメディアサーバーの設定で、この Mac の接続を許可してから、もう一度試してください。"),
+        "error.clientNotAllowed": ("\(ThisDevice.name) は nasne に許可されていません",
+                                   "nasne HOME のメディアサーバーの設定で、\(ThisDevice.name) の接続を許可してから、もう一度試してください。"),
         "error.webapi": ("nasne に断られました",
                          "登録をやり直すと直ることがあります。"),
         "error.invalidArgs": ("送った内容が正しくありません",
@@ -81,20 +98,19 @@ public enum ErrorText {
                                 "契約していない有料の局は映りません。"),
         "error.keychain": ("キーチェーンを読み書きできませんでした",
                            "キーチェーンへのアクセスを許可しているかを確かめてください。"),
-    ]
+    ] }
 
     /// 鍵が表に無いときの文言
     static let fallback = (title: "処理を完了できませんでした", message: "時間を置いてもう一度試してください。")
 
     /// DTCP-IP の誤り（分類ごと）。資格情報の不備・再生の失敗・届かない
-    static let dtcpMessages: [DTCPError.Category: (title: String, message: String)] = [
+    static var dtcpMessages: [DTCPError.Category: (title: String, message: String)] { [
         .validation: ("資格情報を確かめてください",
                       "取り込んだ資格情報が正しくないか、組み合わせが合っていません。設定から取り込み直してください。"),
         .parse: ("再生の準備ができませんでした",
                  "nasne とのやり取りが想定と違いました。時間を置いてもう一度試してください。"),
-        .unreachable: ("nasne に届かないので再生できません",
-                       "nasne の電源と、この Mac が同じネットワークにつながっているかを確かめてください。"),
-    ]
+        .unreachable: ("nasne に届かないので再生できません", checkNetwork),
+    ] }
 
     /// 予約先の nasne がその局を受信していない（局の一覧に無い。送らない）
     public static let channelNotReceived = ErrorPresentation(

@@ -57,8 +57,8 @@ public final class PlaybackController: PlaybackService {
     @ObservationIgnored private var bufferingSince: ContinuousClock.Instant?
     /// 最後に頼んだ始める位置（秒）。始める前にスリープしたら、ここを止めた位置にする
     @ObservationIgnored private var requestedSeconds: Double = 0
-    /// 張り直した後、始まったら一時停止に戻す（一時停止中に音声を切り替えたとき）
-    @ObservationIgnored private var pauseWhenStarted = false
+    /// 始まったら一時停止にする（一時停止中に音声を切り替えて張り直したとき・始めている途中でイヤホンが外れたとき）
+    @ObservationIgnored private(set) var pauseWhenStarted = false
     /// スリープの前に止めた位置（秒）。再開を押したら、ここから張り直す
     @ObservationIgnored private var reconnectPosition: Double?
     /// 始め直しを頼んだ回数。待っている始め直しが、その後のスリープ・停止で古くなったら始めない
@@ -177,6 +177,16 @@ public final class PlaybackController: PlaybackService {
         recordCheckpoint(.paused)
     }
 
+    /// 一時停止。始めている途中なら、始まったところで止める（イヤホンが外れたとき。始まってからスピーカーで鳴らさない）
+    public func pauseNowOrWhenStarted() {
+        if state.isStarting {
+            pauseWhenStarted = true
+            log("始めている途中なので、始まったら一時停止する")
+        } else {
+            pause()
+        }
+    }
+
     public func resume() {
         guard state == .paused else { return }
         // スリープの前に止めていたら、受信と接続を閉じてあるので、止めた位置から張り直す。
@@ -214,6 +224,11 @@ public final class PlaybackController: PlaybackService {
         playbackRate = PlaybackRatePolicy.normal
         engine.setRate(Float(PlaybackRatePolicy.normal))
     }
+
+    /// 音声を切り替えられるか（音声が 2 本以上で、始めている途中でない。操作部とメニューが見る）
+    public var canChangeAudio: Bool { engine.audioStatus.tracks.count > 1 && !state.isStarting }
+    /// 二重音声の主・副を選べるか（二重音声で、始めている途中でない。操作部とメニューが見る）
+    public var canChangeDualMono: Bool { engine.audioStatus.layout == .dualMono && !state.isStarting }
 
     /// 次の音声 ES へ切り替える。
     ///
@@ -348,7 +363,7 @@ public final class PlaybackController: PlaybackService {
     private func restart(_ resource: TitleResource, from requested: Double) {
         let seconds = kind == .live ? 0 : requested
         generation += 1
-        let requested = generation
+        let requestedGeneration = generation
         requestedSeconds = seconds
         // 前の受信の見張りは、ここで止める。状態はもう新しい再生の「始めている」なのに、前の受信を止め終えるまで
         // 前の見張りが前の受信と前の始めた時刻で判定し続け、局を替えた瞬間に「15 秒たっても映らない」と止めたり
@@ -358,7 +373,7 @@ public final class PlaybackController: PlaybackService {
         startedAt = nil
         enqueue { [weak self] in
             await self?.stopSession()
-            guard let self, generation == requested else { return }
+            guard let self, generation == requestedGeneration else { return }
             start(resource, from: seconds)
         }
     }

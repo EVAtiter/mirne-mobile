@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 設定（登録した nasne と資格情報）
 /// 設定のシート（主ウィンドウの中で開く。iPad と同じ形にするため）
 struct SettingsSheet: View {
     let services: NasneServices
@@ -97,9 +96,9 @@ struct SettingsView: View {
     /// 印の付いた nasne の呼び名を変える（入力のシートを出す）
     @State private var renaming = false
     @AppStorage(GuideSettingsKey.showsSubchannels) private var showsSubchannels = GuideSettingsKey.defaultShowsSubchannels
-    @AppStorage(ViewerSettingsKey.captionsByDefault) private var captionsByDefault = false
+    @AppStorage(ViewerSettingsKey.captionsByDefault) private var captionsByDefault = ViewerSettingsKey.defaultCaptionsByDefault
     /// 止めた位置を nasne へ書き戻すか（既定は書き戻す）
-    @AppStorage(ViewingSettingsKey.writesResumePosition) private var writesResumePosition = true
+    @AppStorage(ViewingSettingsKey.writesResumePosition) private var writesResumePosition = ViewingSettingsKey.defaultWritesResumePosition
     /// ライブを始めるときの画質（既定は DR）
     @AppStorage(LiveSettingsKey.defaultQuality) private var liveDefaultQuality = LiveQuality.initial.rawValue
     /// 主ウインドウの文字の大きさ

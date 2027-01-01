@@ -207,24 +207,33 @@ actor AKEClient {
         let authenticationKey: [UInt8]
         do {
             // 参照実装は認証全体を時間で区切る。止まったら段の名前を残す
-            let result: [UInt8]? = try await withThrowingTaskGroup(of: [UInt8]?.self) { group in
-                group.addTask { try await self.authenticate(reader: reader) }
-                group.addTask {
-                    try await Task.sleep(for: AKETiming.authentication)
-                    // 時間切れ：接続を閉じて、止まっている受信を起こす（起こさないと認証の子の
-                    // タスクが終わらず、この task group から戻れない）
-                    await connection.close()
-                    return nil
+            let result: [UInt8]? = try await withTaskCancellationHandler {
+                try await withThrowingTaskGroup(of: [UInt8]?.self) { group in
+                    group.addTask { try await self.authenticate(reader: reader) }
+                    group.addTask {
+                        try await Task.sleep(for: AKETiming.authentication)
+                        // 時間切れ：接続を閉じて、止まっている受信を起こす（起こさないと認証の子の
+                        // タスクが終わらず、この task group から戻れない）
+                        await connection.close()
+                        return nil
+                    }
+                    defer { group.cancelAll() }
+                    return try await group.next() ?? nil
                 }
-                defer { group.cancelAll() }
-                return try await group.next() ?? nil
+            } onCancel: {
+                // 取り消し（再生をやめた）：時間切れの子は眠りから投げて終わり、接続を閉じない。止まっている受信は
+                // 取り消しでは起きないので、ここで閉じて起こす
+                Task { await connection.close() }
             }
+            try Task.checkCancellation()
             guard let result else {
                 throw DTCPError.unreachable("dtcp:ake", "AKE timed out during stage: \(authenticationStage)")
             }
             authenticationKey = result
         } catch is AKEConnectionClosed {
             await connection.close()
+            // 取り消しでこちらが閉じたのなら、相手が切ったのではない
+            try Task.checkCancellation()
             // 認証の途中で相手が切った：ただの「閉じた」ではなく、段の名前の付いた到達の誤り
             throw DTCPError.unreachable("dtcp:ake", "the source closed the AKE connection during stage: \(authenticationStage)")
         } catch {

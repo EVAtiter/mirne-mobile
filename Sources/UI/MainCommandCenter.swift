@@ -26,6 +26,8 @@ final class MainCommandCenter {
     /// 主ウインドウの録画と予約のモデル（主ウインドウが開いている間）
     var recordings: RecordingsModel?
     var schedules: SchedulesModel?
+    /// 開いている予約のシートのモデル（予約の画面が入れる。閉じていれば nil）
+    var scheduleEdit: ScheduleEditModel?
     /// 録画の検索欄に打っている途中か（その間は ⌘⌫ を検索欄の「行の頭まで消す」に譲り、録画を削除…を効かなくする）
     var isSearchFieldFocused = false
 

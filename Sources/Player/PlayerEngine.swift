@@ -11,7 +11,7 @@ import os
 /// 時計は音声が揃う時刻から動かし、映像は時計の少し先までだけ復号する。
 enum PlaybackTiming {
     /// 再生開始の時刻より先の音声を、これだけ出力に渡してから始める（90 kHz。0.2 秒）
-    static let prerollAudio: Int64 = 18_000
+    static let prerollAudio: Int64 = MPEGClock.ticks(rounding: 0.2)
     /// 映像の最初の I ピクチャが届いてから、これだけ待っても音声が 1 つも復号できなければ映像だけで始める。
     /// 音声を復号できない番組（チャンネル構成を PCE で指定した AAC など）で、映像まで止めないため
     static let audioWaitBeforeVideoOnly: Duration = .seconds(1)
@@ -19,14 +19,14 @@ enum PlaybackTiming {
     static let audioCatchUpLimit: Duration = .seconds(5)
     /// 時計よりこれだけ先の DTS まで映像を復号しておく（90 kHz。0.5 秒）。表示の順への並べ替えと描画の遅れを見込み、
     /// 復号済みのフレームを持つ `FrameQueue.capacity`（30 フレーム＝1 秒）に収まる量
-    static let videoDecodeAhead: Int64 = 45_000
+    static let videoDecodeAhead: Int64 = MPEGClock.ticks(rounding: 0.5)
     /// 再生を始める前に圧縮のまま溜めておく映像の長さの上限（90 kHz。8 秒）。超えたら古い GOP から捨てる
-    static let pendingVideoLimit: Int64 = 720_000
+    static let pendingVideoLimit: Int64 = MPEGClock.ticks(rounding: 8)
     /// PCR がこれ以上飛んだら不連続とみなして、時計を張り直す（90 kHz。1 秒）
     static let discontinuityThreshold: Int64 = MPEGClock.ticksPerSecond
     /// 描いてから画面に出るまでの遅れの初期値（90 kHz。60 Hz の 1 回 = 1500）。
     /// 実際の遅れは VideoRenderer が画面に出た時刻から測って置き換える（実測では約 4 回ぶん・約 70 ms）
-    static let initialPresentationDelay: Int64 = 1500
+    static let initialPresentationDelay: Int64 = MPEGClock.ticks(rounding: 1.0 / 60)
 }
 
 /// 録画の再生（mirne mobile で足したもの）。生放送と違って nasne は再生より速く送れるので、
@@ -34,13 +34,25 @@ enum PlaybackTiming {
 public enum RecordingPlayback {
     /// 時計よりこれだけ先まで受け取ったら、読むのを待つ（90 kHz。3 秒）。
     /// 再生前に溜める映像の上限（`PlaybackTiming.pendingVideoLimit` の 8 秒）より短くする
-    public static let targetAhead: Int64 = 270_000
+    public static let targetAhead: Int64 = MPEGClock.ticks(rounding: 3)
     /// 待っている間に、先読みの量を見に行く間隔
     public static let pollInterval: Duration = .milliseconds(20)
+    /// 映像と音声の片方だけが、もう片方よりこれ以上遅れたら、届かなくなったとみて先読みの量に数えない（90 kHz。5 秒）。
+    /// 放送では映像が音声より 1 秒を超えて早く届く（`PlaybackTiming` の説明）ので、その差では切り替わらないように十分長くする。
+    /// 長くするほど、片方が途切れたときに待つ時間と溜める映像が増える
+    static let trackLagLimit: Int64 = MPEGClock.ticks(rounding: 5)
     /// 一時停止している間に見に行く間隔。止めている間は時計が進まず、先読みも減らず復号も進まないので、間を空ける（2026-11-21）。
     /// 戻した直後に最初に見るまでは復号が進まないので、最も速い再生（`PlaybackRatePolicy.rates` の 2 倍）でも
     /// 復号済みの映像（`PlaybackTiming.videoDecodeAhead` の 0.5 秒ぶん＝ 2 倍で 0.25 秒）の半分より短くする
     public static let pausedPollInterval: Duration = .milliseconds(100)
+
+    /// 受け取り終えた時刻（最後の音声と映像の時刻の早いほう）。どちらも無ければ nil。
+    /// 片方だけが `trackLagLimit` より遅れていれば、続いているほうで数える：途切れたほうで数え続けると、先読みがいつまでも
+    /// 足りないことになり、「受信を待っています」から戻らず、読む側も止まらずに圧縮のままの映像が溜まり続ける
+    static func receivedEnd(audio: Int64?, video: Int64?) -> Int64? {
+        guard let audio, let video else { return audio ?? video }
+        return abs(audio - video) > trackLagLimit ? max(audio, video) : min(audio, video)
+    }
 
     /// 先読みが溜まって待つときに、次に見に行くまでの間隔
     public static func pollInterval(isPaused: Bool) -> Duration {
@@ -261,7 +273,8 @@ public final class PlayerEngine: @unchecked Sendable {
         decodePendingVideo()
     }
 
-    /// 時計よりどれだけ先（90 kHz）まで受け取ったか。映像（圧縮のまま待っているもの）と音声の短いほう。
+    /// 時計よりどれだけ先（90 kHz）まで受け取ったか。映像（圧縮のまま待っているもの）と音声の短いほう
+    /// （片方だけ途切れていれば続いているほう。`RecordingPlayback.receivedEnd`）。
     /// 再生前は nil（読み続けてよい）。録画の再生で、読む側がこれを見て読み込みを抑える
     public var bufferedAhead: Int64? {
         lock.lock()
@@ -270,10 +283,8 @@ public final class PlayerEngine: @unchecked Sendable {
         let videoEnd = pendingVideoEnd
         lock.unlock()
         guard isPlaying else { return nil }
-        let now = MPEGClock.ticks(rounding: synchronizer.currentTime().seconds)
-        let ends = [audioEnd, videoEnd].compactMap { $0 }
-        guard let end = ends.min() else { return nil }
-        return end - now
+        guard let end = RecordingPlayback.receivedEnd(audio: audioEnd, video: videoEnd) else { return nil }
+        return end - MPEGClock.ticks(rounding: synchronizer.currentTime().seconds)
     }
 
     /// 時計を動かし始めた・止めた回数。描画側が、描いた後に時計が変わったかを見分けるのに使う

@@ -94,7 +94,7 @@ struct FakeHTTPResponse {
 final class FakeNasneServer: @unchecked Sendable {
     let identity: FakeNasneCommand.Identity
     private var listeners: [NWListener] = []
-    private let queue = DispatchQueue(label: "com.slack-kingdom.mirne-mobile.fake-nasne")
+    private let queue = DispatchQueue(label: "\(AppLog.subsystem).fake-nasne")
 
     init(identity: FakeNasneCommand.Identity) {
         self.identity = identity

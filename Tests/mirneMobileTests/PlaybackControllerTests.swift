@@ -56,6 +56,23 @@ struct PlaybackControllerTests {
         #expect(controller.state == .idle)
     }
 
+    @Test("始めている途中で一時停止を頼むと、始まったら止める予定にする。次に新しく再生すると予定は消える。再生していなければ何もしない")
+    func pauseWhileStarting() throws {
+        let store = DTCPMemoryCredentialStore(authorityKeys: testAuthority)
+        try store.save(certificate: hexBytes(DTCPTestVectors.katSinkCert), privateKey: hexBytes(DTCPTestVectors.katSinkPriv))
+        let controller = PlaybackController(credentialStore: store, client: MockHTTP(), diagnostics: DTCPDiagnostics { _, _ in })
+        controller.pauseNowOrWhenStarted()
+        #expect(controller.state == .idle && !controller.pauseWhenStarted)
+        controller.play(resource(), durationSeconds: 300, from: 0)
+        #expect(controller.state.isStarting && !controller.pauseWhenStarted)
+        controller.pauseNowOrWhenStarted()
+        #expect(controller.state.isStarting && controller.pauseWhenStarted)
+        controller.stop()
+        controller.play(resource(), durationSeconds: 300, from: 0)
+        #expect(!controller.pauseWhenStarted)
+        controller.stop()
+    }
+
     @Test("時間指定の応答の始めの秒を読む")
     func nptStart() {
         #expect(PlaybackSession.nptStart("npt=60.057-294.792/294.794") == 60.057)

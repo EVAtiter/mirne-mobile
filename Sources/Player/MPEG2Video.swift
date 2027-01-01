@@ -121,13 +121,9 @@ enum MPEG2Parser {
             let bytes = raw.bindMemory(to: UInt8.self)
             let count = bytes.count
             var index = 0
-            while index + 4 <= count {
-                guard bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 else {
-                    index += 1
-                    continue
-                }
-                let code = bytes[index + 3]
-                let body = index + 4
+            while let start = StartCode.next(in: bytes, from: index), start + StartCode.length < count {
+                let code = bytes[start + StartCode.length]
+                let body = start + StartCode.length + 1
                 func byte(_ offset: Int) -> UInt8 { body + offset < count ? bytes[body + offset] : 0 }
                 switch code {
                 case MPEG2StartCode.sequenceHeader:
@@ -184,13 +180,9 @@ enum MPEG2Parser {
             /// 最初のピクチャが I だったか（まだ見ていなければ nil）
             var firstIsIntra: Bool?
             var index = 0
-            while index + 4 <= count {
-                guard bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 else {
-                    index += 1
-                    continue
-                }
-                let code = bytes[index + 3]
-                let body = index + 4
+            while let start = StartCode.next(in: bytes, from: index), start + StartCode.length < count {
+                let code = bytes[start + StartCode.length]
+                let body = start + StartCode.length + 1
                 switch code {
                 case MPEG2StartCode.sequenceHeader:
                     sawSequence = true
@@ -223,38 +215,25 @@ public struct DecodedFrame: @unchecked Sendable {
 /// MPEG-2 Video を VideoToolbox で復号する（macOS。iOS の VideoToolbox には MPEG-2 の復号器が無いので、iOS は FFmpeg 版）。
 ///
 /// - どのピクチャを復号に回すか（最初の I まで捨てる・先頭の B を捨てる・欠けた PES も回す）は `MPEG2PictureGate`
-/// - シーケンス（大きさ・アスペクト比）が変わったら、セッションを作り直す
+/// - シーケンス（大きさ・アスペクト比）が変わったら、セッションを作り直す。セッションが使えなくなったときも、次のシーケンスヘッダ（I の前）で作り直す
+/// - セッションの扱いは `VideoToolboxSession`（H.264 と共通）
 public final class MPEG2VideoDecoder: @unchecked Sendable {
     public typealias FrameHandler = @Sendable (DecodedFrame) -> Void
 
-    private let onFrame: FrameHandler
-    private var session: VTDecompressionSession?
-    private var formatDescription: CMVideoFormatDescription?
+    let session: VideoToolboxSession
     /// 回すピクチャを決めるまでの前半（FFmpeg 版と共通）
     private var intake = MPEG2PictureIntake()
     private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
-
-    /// 復号に出したフレームのメタデータ（`PendingFrameTable`）
-    private let pending = PendingFrameTable()
-    private let errors = DecodeErrorCounter()
 
     /// 捨てたピクチャの数（理由ごと）
     public var skippedBeforeIntra: Int { intake.gate.skippedBeforeIntra }
     public var skippedLeadingB: Int { intake.gate.skippedLeadingB }
     /// 欠けたまま復号に回したピクチャ
     public var damagedPictures: Int { intake.gate.damagedPictures }
-    /// 復号の失敗の数（コールバックのスレッドからも数えるので鍵の下で。2026-12-12 に直した）
-    public var decodeErrors: Int { errors.value }
+    public var decodeErrors: Int { session.decodeErrors }
 
     public init(onFrame: @escaping FrameHandler) {
-        self.onFrame = onFrame
-    }
-
-    deinit {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            VTDecompressionSessionInvalidate(session)
-        }
+        session = VideoToolboxSession(name: "MPEG-2", onFrame: onFrame)
     }
 
     /// 1 つの PES（1 ピクチャ）を渡す。`pts` は巻き戻りを解いた値
@@ -263,12 +242,13 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
         if scanned.pictureCount > 1 {
             logger.debug("1 つの PES に \(scanned.pictureCount, privacy: .public) ピクチャ")
         }
+        if session.discardIfInvalidated() { intake.forgetSequence() }
         if let newSequence = intake.changedSequence(in: scanned) {
             logger.info("シーケンスが変わった: \(newSequence.width, privacy: .public)×\(newSequence.height, privacy: .public)")
             rebuildSession(for: newSequence)
         }
         guard let (picture, sequence) = intake.admit(scanned, damaged: damaged) else { return }
-        submit(payload, pts: pts, dts: dts, sequence: sequence, picture: picture)
+        session.submit(payload, pts: pts, dts: dts, sequence: sequence, picture: picture)
     }
 
     /// これまでに数えたピクチャの形を 1 行にして、数え直す（何も数えていなければ nil）
@@ -278,76 +258,23 @@ public final class MPEG2VideoDecoder: @unchecked Sendable {
 
     /// 選局し直したときなど、復号途中のものを捨てて最初の I から始め直す
     public func reset() {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-        }
+        session.flush()
         intake.restart()
     }
 
     /// 送ったものの復号が終わるまで待つ
     public func flush() {
-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+        session.flush()
     }
 
-    // MARK: - VideoToolbox
-
     private func rebuildSession(for newSequence: MPEG2Sequence) {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            VTDecompressionSessionInvalidate(session)
-        }
-        session = nil
+        session.discard()
         intake.begin(newSequence)
-
         var description: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_MPEG2Video,
                                        width: Int32(newSequence.width), height: Int32(newSequence.height),
                                        extensions: nil, formatDescriptionOut: &description)
-        guard let description else { return }
-        formatDescription = description
-
-        var callback = VTDecompressionOutputCallbackRecord(
-            decompressionOutputCallback: { decoderReference, frameReference, status, _, imageBuffer, _, _ in
-                guard let decoderReference else { return }
-                let decoder = Unmanaged<MPEG2VideoDecoder>.fromOpaque(decoderReference).takeUnretainedValue()
-                guard let pending = decoder.pending.take(Int(bitPattern: frameReference)) else { return }
-                guard status == noErr, let imageBuffer else {
-                    decoder.recordError(status)
-                    return
-                }
-                decoder.deliver(DecodedFrame(pixelBuffer: imageBuffer, pts: pending.pts,
-                                             sequence: pending.sequence, picture: pending.picture))
-            },
-            // セッションは deinit で無効にするので、自分を強く参照しなくてよい
-            decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
-        var created: VTDecompressionSession?
-        let status = VTDecompressionSessionCreate(allocator: nil, formatDescription: description,
-                                                  decoderSpecification: nil,
-                                                  imageBufferAttributes: VideoToolboxSample.imageBufferAttributes,
-                                                  outputCallback: &callback, decompressionSessionOut: &created)
-        if status != noErr {
-            logger.error("VTDecompressionSessionCreate が失敗した: \(status, privacy: .public)")
-        }
-        session = created
-    }
-
-    private func submit(_ payload: Data, pts: Int64, dts: Int64?, sequence: MPEG2Sequence, picture: MPEG2PictureInfo) {
-        guard let session, let formatDescription,
-              let sample = VideoToolboxSample.make(payload, pts: pts, dts: dts, format: formatDescription) else { return }
-        let token = pending.register(PendingFrame(pts: pts, sequence: sequence, picture: picture))
-        let status = VideoToolboxSample.decode(sample, session: session, token: token)
-        if status != noErr, pending.take(token) != nil {
-            recordError(status)
-        }
-    }
-
-    fileprivate func deliver(_ frame: DecodedFrame) {
-        onFrame(frame)
-    }
-
-    fileprivate func recordError(_ status: OSStatus) {
-        errors.increment()
-        logger.debug("復号に失敗した: \(status, privacy: .public)")
+        if let description { session.rebuild(format: description) }
     }
 }
 

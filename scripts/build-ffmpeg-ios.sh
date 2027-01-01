@@ -17,8 +17,6 @@ set -euo pipefail
 FFMPEG_VERSION="9.0.2"
 FFMPEG_SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"
-# iPad 版の対応 OS の下限（project.yml の IPHONEOS_DEPLOYMENT_TARGET と揃える）
-MIN_IOS="18.0"
 # フレームワークの Bundle ID の頭
 BUNDLE_PREFIX="com.slack-kingdom.mirne-mobile.ffmpeg"
 # configure の --prefix。FFmpeg は configure の引数をライブラリの中に書き込む（avcodec_configuration）ので、
@@ -26,6 +24,9 @@ BUNDLE_PREFIX="com.slack-kingdom.mirne-mobile.ffmpeg"
 INSTALL_PREFIX="/ffmpeg"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# iOS 版の対応 OS の下限（project.yml の options.deploymentTarget から読む）
+MIN_IOS="$(sed -n 's/^    iOS: "\([0-9.]*\)"$/\1/p' "$ROOT/project.yml")"
+[ -n "$MIN_IOS" ] || { echo "project.yml から iOS の対応 OS の下限を読めない" >&2; exit 1; }
 OUT="$ROOT/build/ffmpeg"
 SRC_DIR="$OUT/src"
 SRC="$SRC_DIR/ffmpeg-${FFMPEG_VERSION}"

@@ -53,6 +53,8 @@ final class AppEnvironment {
     private(set) var liveStartError: ErrorPresentation?
     /// ライブを始める前に、局の一覧を読んでいる
     private(set) var preparingLive = false
+    /// ライブの準備の番号。準備の間にほかの操作（窓を閉じた・録画を再生した・台を替えたなど）をしたら進み、古い準備は映さずに終わる
+    @ObservationIgnored private var livePreparation = 0
     /// いま再生している録画（画質の切り替えの選択肢を出す。ライブ・何も再生していなければ nil）
     private(set) var currentTitle: RecordedTitle? {
         didSet { if oldValue?.id != currentTitle?.id { chapters = [] } }
@@ -94,6 +96,7 @@ final class AppEnvironment {
 
     init(client: any HTTPExchanging, setup: DeviceSetupServices, store: any RegistrationStore, playback: PlaybackController,
          displaySleep: DisplaySleepGuard) {
+        ThisDevice.name = DeviceWording.thisDevice
         self.client = client
         self.setup = setup
         self.store = store
@@ -109,7 +112,7 @@ final class AppEnvironment {
         if let wake = renderer?.wakeFromPause { engine.onClockChange(wake) }
         self.renderer = renderer
         captions = CaptionOverlayModel(engine: engine, renderer: renderer,
-                                       isEnabled: UserDefaults.standard.bool(forKey: ViewerSettingsKey.captionsByDefault))
+                                       isEnabled: ViewerSettingsKey.savedCaptionsByDefault)
         platform = PlatformEnvironment(playback: playback, renderer: renderer)
         #if DEBUG
         playbackMeasurement = PlaybackMeasurement(playback: playback, renderer: renderer)
@@ -324,6 +327,8 @@ final class AppEnvironment {
     /// 再生は止める。主ウインドウは RootView の id（台の UDN とアドレス）が変わって開き直す
     func rebuildConnection(registration: RegisteredNasne, device: NasneDevice) async throws {
         await tearDownConnection()
+        // 探し直しで作り直している間に別の台へ替えたら、前の台の部品を作らない（`cancelConnectionCheck`）
+        try Task.checkCancellation()
         try connect(registration: registration, device: device)
     }
 
@@ -346,8 +351,10 @@ final class AppEnvironment {
             try store.select(key: key)
             registrations = try store.load()
             guard let selected = registrations.selected, selected.key == key else { return }
+            cancelConnectionCheck()
             try await rebuildConnection(registration: selected.registration, device: selected.device)
-            connection = .connected
+            // 作り直しの間に前の台で始まった確かめ（ネットワークの切り替えなど）もやめる
+            cancelConnectionCheck()
             checkConnection(.launch)
         } catch {
             restoreError = ErrorText.present(error)
@@ -362,9 +369,10 @@ final class AppEnvironment {
             if services == nil {
                 try connect(registration: registration, device: device)
             } else {
+                cancelConnectionCheck()
                 try await rebuildConnection(registration: registration, device: device)
             }
-            connection = .connected
+            cancelConnectionCheck()
         } catch {
             restoreError = ErrorText.present(error)
         }
@@ -378,6 +386,7 @@ final class AppEnvironment {
         let isCurrent = key == currentNasneKey
         if isCurrent {
             liveQualityOverride = nil
+            cancelConnectionCheck()
             await tearDownConnection()
             live = nil
             channelLogos = nil
@@ -397,6 +406,7 @@ final class AppEnvironment {
         registrations = try store.load()
         if let next = registrations.selected {
             if isCurrent {
+                cancelConnectionCheck()
                 try connect(registration: next.registration, device: next.device)
                 checkConnection(.launch)
             }
@@ -410,6 +420,7 @@ final class AppEnvironment {
 
     /// 録画を再生する。前の録画の位置を記録してから、これから見る録画を視聴の記録に知らせて始める
     func play(_ title: RecordedTitle, resource: TitleResource, from seconds: Double) {
+        cancelLivePreparation()
         playback.recordCheckpoint(.left)
         viewing?.begin(title)
         liveStartError = nil
@@ -494,17 +505,37 @@ final class AppEnvironment {
 
     // MARK: - ライブ
 
+    /// ライブの準備（局の一覧の読み込み）を始める。返した番号を `finishLivePreparation` に渡す
+    private func beginLivePreparation() -> Int {
+        cancelLivePreparation()
+        liveStartError = nil
+        preparingLive = true
+        return livePreparation
+    }
+
+    /// ライブの準備が終わった。準備の間にほかの操作をしていたら偽（映さない・誤りも出さない）
+    private func finishLivePreparation(_ number: Int) -> Bool {
+        guard number == livePreparation else { return false }
+        preparingLive = false
+        return true
+    }
+
+    /// 準備しているライブをやめる（窓を閉じた・録画やメディアを再生した・局を替えた・台を替えた）
+    private func cancelLivePreparation() {
+        livePreparation += 1
+        preparingLive = false
+    }
+
     /// ツールバーの「ライブ」：nasne が録画中なら録画している局、そうでなければ前に見た局（初めて・見られなければ最初の局）を映す。
     /// 局の一覧は押すたびに読み直す（放送中の番組名を新しくする）。録画中かは録画一覧で見る（局の一覧と同時に読む）
     func startLive() async {
         guard let live else { return }
-        liveStartError = nil
-        preparingLive = true
+        let preparation = beginLivePreparation()
         async let titles = try? services?.titles.titles(withMetadata: false)
         await live.load(reload: true)
         let recording = LiveLineup.recordingStation(await titles ?? [], in: live.stations(showsSubchannels: true))
+        guard finishLivePreparation(preparation) else { return }
         recordingStation = recording
-        preparingLive = false
         let station = recording ?? LiveLineup.initialStation(last: live.lastStation, visible: live.stations(showsSubchannels: Self.showsSubchannels),
                                                              all: live.stations(showsSubchannels: true))
         guard let station else {
@@ -517,10 +548,9 @@ final class AppEnvironment {
     /// 番組表の局をライブで見る（番組表の「視聴」と局名の欄のボタン）
     func startLive(channel: Channel) async {
         guard let live else { return }
-        liveStartError = nil
-        preparingLive = true
+        let preparation = beginLivePreparation()
         await live.load()
-        preparingLive = false
+        guard finishLivePreparation(preparation) else { return }
         guard let station = live.station(LiveStationKey(channel)) else {
             presentLiveStartError(live, reason: LiveText.notInLiveList)
             return
@@ -531,6 +561,7 @@ final class AppEnvironment {
     /// 局を替える：前の録画の位置を記録してから、その局を受信する。見られない局なら理由を出す
     func playLive(_ station: LiveStation) {
         guard let live else { return }
+        cancelLivePreparation()
         guard station.resource != nil,
               let resource = station.resource(preferring: liveQualityOverride ?? Self.defaultLiveQuality.rawValue) else {
             liveStartError = ErrorPresentation(title: LiveText.unavailableTitle, message: station.unavailableReason ?? LiveText.noResource)
@@ -577,7 +608,7 @@ final class AppEnvironment {
             notices.post(.error(id: "recording.stop", error, prefix: RecordingStop.noticePrefix))
         }
         await mainCommands.schedules?.reload()
-        await mainCommands.recordings?.reload()
+        await mainCommands.recordings?.reload(waitsForCurrent: true)
     }
 
     /// 録画中の局へ切り替える（ライブの配信が録画のために断られたときのボタン）
@@ -636,6 +667,7 @@ final class AppEnvironment {
     /// メディアの動画・音楽を再生の窓で再生する（録画・ライブと同じ窓を使い、窓が 1 つなので同時には鳴らない）。
     /// 録画なら止めどころを記録してから止める。逆に録画・ライブを始めると、`nowPlaying` が替わってメディアは止まる
     func playMedia(_ media: MediaPlayback) {
+        cancelLivePreparation()
         if playback.kind == .recording { playback.recordCheckpoint(.left) }
         viewing?.end()
         playback.stop()
@@ -646,6 +678,7 @@ final class AppEnvironment {
 
     /// 視聴ウィンドウを閉じた
     func endViewing() {
+        cancelLivePreparation()
         playback.stop()
         nowPlaying = nil
         currentTitle = nil

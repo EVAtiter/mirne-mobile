@@ -22,7 +22,7 @@ struct EPGStoreTests {
     }
 
     @Test("保存した番組を、開き直しても時間帯で取り出せる")
-    func persistsAcrossReopen() throws {
+    func persistsAcrossReopen() async throws {
         let file = temporaryFile()
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         do {
@@ -43,7 +43,7 @@ struct EPGStoreTests {
         #expect(coverage?.lastReceived == now)
         #expect(coverage?.latestEnd == SISample.date(2026, 11, 4, 23, 30))
         #expect(coverage?.eventCount == 2)
-        #expect(reopened.storedServices().map(\.serviceID) == [1024])
+        #expect(await reopened.storedServices().map(\.serviceID) == [1024])
     }
 
     @Test("コンテント記述子の最初のジャンルを読み、拡張（大分類 0xE）は飛ばす")
@@ -210,7 +210,7 @@ struct EPGStoreTests {
     }
 
     @Test("サービスごとに分けて持つ")
-    func separatesServices() throws {
+    func separatesServices() async throws {
         let file = temporaryFile()
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         let store = try EPGStore(fileURL: file)
@@ -222,6 +222,6 @@ struct EPGStoreTests {
         #expect(events(store) == [40])
         #expect(store.events(networkID: networkID, transportStreamID: transportStreamID, serviceID: 1025,
                              overlapping: SISample.date(2026, 11, 4, 0, 0)..<SISample.date(2026, 11, 5, 0, 0)).first?.title == "次")
-        #expect(store.storedServices().map(\.serviceID) == [1024, 1025])
+        #expect(await store.storedServices().map(\.serviceID) == [1024, 1025])
     }
 }

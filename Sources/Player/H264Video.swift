@@ -85,18 +85,14 @@ enum H264Parser {
     /// Annex B のバイト列を NAL ユニット（開始符号を除き、後ろの 0 を落とした範囲）に分ける
     static func nalUnits<Bytes: RandomAccessCollection<UInt8>>(_ bytes: Bytes) -> [Range<Int>] where Bytes.Index == Int {
         var starts: [Int] = []
-        var i = 0
-        while i + 2 < bytes.count {
-            if bytes[i] == 0, bytes[i + 1] == 0, bytes[i + 2] == 1 {
-                starts.append(i + 3)
-                i += 3
-            } else {
-                i += 1
-            }
+        var index = 0
+        while let code = StartCode.next(in: bytes, from: index) {
+            index = code + StartCode.length
+            starts.append(index)
         }
         var ranges: [Range<Int>] = []
         for (index, start) in starts.enumerated() {
-            var end = index + 1 < starts.count ? starts[index + 1] - 3 : bytes.count
+            var end = index + 1 < starts.count ? starts[index + 1] - StartCode.length : bytes.count
             // 次の開始符号の前の 0（4 バイトの開始符号の頭・trailing_zero_8bits）を落とす
             while end > start, bytes[end - 1] == 0 { end -= 1 }
             if end > start { ranges.append(start..<end) }
@@ -290,9 +286,8 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
     /// AVCC の長さのバイト数
     static let nalLengthSize = 4
 
-    private let onFrame: FrameHandler
-    private var session: VTDecompressionSession?
-    private var formatDescription: CMVideoFormatDescription?
+    /// 復号のセッション（MPEG-2 と共通）
+    let session: VideoToolboxSession
     private var sps: [UInt8]?
     private var pps: [UInt8]?
     private var sequence: MPEG2Sequence?
@@ -301,31 +296,12 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
     private var waitingForRandomAccess = true
     private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
 
-    /// 復号に出したフレームのメタデータ（`PendingFrameTable`）
-    private let pending = PendingFrameTable()
-    private let countersLock = NSLock()
-    private var errors = 0
-    /// セッションが使えなくなった（`kVTInvalidSessionErr`）。次の decode の前に作り直す。
-    /// iOS はアプリが裏へ回るとハードウェアの復号のセッションを無効にするので、戻ってから同じ録画を張り直すと、
-    /// SPS・PPS が同じでセッションが作り直されず、復号が全部失敗して絵が出なくなる（2026-11-21・iPadOS 27.2.1 で実測）
-    private var sessionInvalidated = false
-    /// 使えなくなったセッションを作り直した回数
-    public var sessionRebuildsAfterInvalidation: Int { countersLock.withLock { rebuildsAfterInvalidation } }
-    private var rebuildsAfterInvalidation = 0
-
     public private(set) var skippedBeforeIntra = 0
     public private(set) var damagedPictures = 0
-    public var decodeErrors: Int { countersLock.withLock { errors } }
+    public var decodeErrors: Int { session.decodeErrors }
 
     public init(onFrame: @escaping FrameHandler) {
-        self.onFrame = onFrame
-    }
-
-    deinit {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            VTDecompressionSessionInvalidate(session)
-        }
+        session = VideoToolboxSession(name: "H.264", onFrame: onFrame)
     }
 
     public func decode(_ payload: Data, pts: Int64, dts: Int64?, damaged: Bool) {
@@ -333,20 +309,11 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
         var parameterSetsChanged = false
         if let newSPS = unit.sps, newSPS != sps { sps = newSPS; parameterSetsChanged = true }
         if let newPPS = unit.pps, newPPS != pps { pps = newPPS; parameterSetsChanged = true }
-        let invalidated = countersLock.withLock { () -> Bool in
-            defer { sessionInvalidated = false }
-            if sessionInvalidated { rebuildsAfterInvalidation += 1 }
-            return sessionInvalidated
-        }
-        if invalidated, let session {
-            logger.info("H.264 の復号のセッションが使えなくなったので作り直す")
-            VTDecompressionSessionInvalidate(session)
-            self.session = nil
-        }
-        if parameterSetsChanged || session == nil, sps != nil, pps != nil {
+        _ = session.discardIfInvalidated()
+        if parameterSetsChanged || !session.isReady, sps != nil, pps != nil {
             rebuildSession()
         }
-        guard session != nil, let sequence, let codingType = unit.codingType, !unit.units.isEmpty else { return }
+        guard session.isReady, let sequence, let codingType = unit.codingType, !unit.units.isEmpty else { return }
         if waitingForRandomAccess {
             guard unit.isRandomAccess else {
                 skippedBeforeIntra += 1
@@ -360,27 +327,21 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
         if !sequence.progressiveSequence, let parameters {
             picture.topFieldFirst = H264Parser.topFieldFirst(H264Parser.layout(unit.units, parameters: parameters))
         }
-        submit(H264Parser.lengthPrefixed(unit.units), pts: pts, dts: dts, sequence: sequence, picture: picture)
+        session.submit(H264Parser.lengthPrefixed(unit.units), pts: pts, dts: dts, sequence: sequence, picture: picture)
     }
 
     public func reset() {
-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+        session.flush()
         waitingForRandomAccess = true
     }
 
     public func flush() {
-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+        session.flush()
     }
-
-    // MARK: - VideoToolbox
 
     private func rebuildSession() {
         guard let sps, let pps, let parameters = ElementaryStreamFormat.parseSPSParameters(Array(sps.dropFirst())) else { return }
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            VTDecompressionSessionInvalidate(session)
-        }
-        session = nil
+        session.discard()
         waitingForRandomAccess = true
         self.parameters = parameters
         let newSequence = H264FrameDescription.sequence(parameters)
@@ -404,48 +365,7 @@ public final class H264VideoDecoder: VideoDecoding, @unchecked Sendable {
             logger.error("H.264 の書式記述を作れなかった: \(status, privacy: .public)")
             return
         }
-        formatDescription = description
-
-        var callback = VTDecompressionOutputCallbackRecord(
-            decompressionOutputCallback: { decoderReference, frameReference, status, _, imageBuffer, _, _ in
-                guard let decoderReference else { return }
-                let decoder = Unmanaged<H264VideoDecoder>.fromOpaque(decoderReference).takeUnretainedValue()
-                guard let pending = decoder.pending.take(Int(bitPattern: frameReference)) else { return }
-                guard status == noErr, let imageBuffer else {
-                    decoder.recordError(status)
-                    return
-                }
-                decoder.onFrame(DecodedFrame(pixelBuffer: imageBuffer, pts: pending.pts,
-                                             sequence: pending.sequence, picture: pending.picture))
-            },
-            decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
-        var created: VTDecompressionSession?
-        let createStatus = VTDecompressionSessionCreate(allocator: nil, formatDescription: description,
-                                                        decoderSpecification: nil,
-                                                        imageBufferAttributes: VideoToolboxSample.imageBufferAttributes,
-                                                        outputCallback: &callback, decompressionSessionOut: &created)
-        if createStatus != noErr {
-            logger.error("H.264 の VTDecompressionSessionCreate が失敗した: \(createStatus, privacy: .public)")
-        }
-        session = created
-    }
-
-    private func submit(_ sampleData: Data, pts: Int64, dts: Int64?, sequence: MPEG2Sequence, picture: MPEG2PictureInfo) {
-        guard let session, let formatDescription,
-              let sample = VideoToolboxSample.make(sampleData, pts: pts, dts: dts, format: formatDescription) else { return }
-        let token = pending.register(PendingFrame(pts: pts, sequence: sequence, picture: picture))
-        let status = VideoToolboxSample.decode(sample, session: session, token: token)
-        if status != noErr, pending.take(token) != nil {
-            recordError(status)
-        }
-    }
-
-    fileprivate func recordError(_ status: OSStatus) {
-        countersLock.withLock {
-            errors += 1
-            if status == kVTInvalidSessionErr { sessionInvalidated = true }
-        }
-        logger.debug("H.264 の復号に失敗した: \(status, privacy: .public)")
+        session.rebuild(format: description)
     }
 }
 

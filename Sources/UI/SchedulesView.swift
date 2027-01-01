@@ -49,7 +49,9 @@ struct SchedulesView: View {
             // 一覧は窓の幅いっぱい。予約を押すと予約のシートを出す
             list
         }
-        .navigationTitle("予約")
+        .navigationTitle(MainSection.schedules.title)
+        // 開いている予約のシートのモデル（メニューの「予約を削除…」が、シートの削除のボタンと同じ条件を見る）
+        .onChange(of: sheet?.id, initial: true) { environment.mainCommands.scheduleEdit = sheet?.editModel }
         // 予約を押したら（一覧の選択が変わったら）、予約のシートをじかに出す
         .onChange(of: model.selectedID) {
             guard sheet == nil, let schedule = model.selectedSchedule else { return }
@@ -71,7 +73,8 @@ struct SchedulesView: View {
                 }
             }
             if center.consume(.deleteSchedule), let schedule = model.selectedSchedule,
-               ScheduleTiming(schedule, now: Date()).allowsDeletion { pendingDeletion = schedule }
+               ScheduleDeletion.isAllowed(timing: ScheduleTiming(schedule, now: Date()), edit: sheet?.editModel?.phase,
+                                          isOnline: link == .online) { pendingDeletion = schedule }
         }
         // 予約のシートを閉じたら（スワイプで閉じたときも）選択を外す（次に同じ予約を押してもシートが出るように）
         .sheet(item: $sheet, onDismiss: { model.selectedID = nil }) { sheet in
@@ -415,9 +418,9 @@ enum ScheduleCreationLimits {
 
 /// 予約の画面のシート
 enum ScheduleSheet: Identifiable {
-    /// マニュアル予約・時刻の変更
+    /// 予約を作る（マニュアル予約・番組表の番組・予約の時刻の変更）
     case create(ScheduleCreationModel)
-    /// 画質の変更
+    /// 予約の変更（画質・繰り返しなど）と削除
     case edit(ScheduleEditModel)
 
     var id: ObjectIdentifier {
@@ -425,6 +428,11 @@ enum ScheduleSheet: Identifiable {
         case .create(let model): ObjectIdentifier(model)
         case .edit(let model): ObjectIdentifier(model)
         }
+    }
+
+    /// 予約のシートならそのモデル
+    var editModel: ScheduleEditModel? {
+        if case .edit(let model) = self { model } else { nil }
     }
 }
 
@@ -454,7 +462,8 @@ struct ScheduleEditView: View {
                 ? ScheduleSheetConfirm(title: "変更する", disabled: !model.hasChange || model.phase == .sending, action: submit) : nil,
             cancelTitle: editable && !isFinished ? "キャンセル" : "閉じる", cancel: finish,
             // 録画中の予約は削除を出さず、録画を止めるボタンを出す（`ScheduleTiming.allowsDeletion`）
-            delete: isFinished || !timing.allowsDeletion ? nil : delete, deleteDisabled: model.phase == .sending || link != .online,
+            delete: isFinished || !timing.allowsDeletion ? nil : delete,
+            deleteDisabled: !ScheduleDeletion.isAllowed(timing: timing, edit: model.phase, isOnline: link == .online),
             status: model.phase == .sending ? "変更しています…" : nil,
             isBusy: model.phase == .sending
         ) {
@@ -535,12 +544,7 @@ struct ScheduleEditView: View {
     }
 
     /// 変え終わった（または予約が無くなった）か（ボタンは「閉じる」だけになる）
-    private var isFinished: Bool {
-        switch model.phase {
-        case .finished, .missing: true
-        default: false
-        }
-    }
+    private var isFinished: Bool { model.phase.isFinished }
 
     /// 「変更する」
     private func submit() {
@@ -549,7 +553,6 @@ struct ScheduleEditView: View {
     }
 }
 
-/// 繰り返しの選択（公式の torne® mobile と同じ 5 つ。番組表からの予約と、予約の変更のシートで使う）
 /// 予約の画質の選び（DR・3倍。作成と変更のシートで共通）
 struct ScheduleQualityPicker: View {
     @Binding var selection: Int
@@ -563,6 +566,7 @@ struct ScheduleQualityPicker: View {
     }
 }
 
+/// 繰り返しの選択（公式の torne® mobile と同じ 5 つ。番組表からの予約と、予約の変更のシートで使う）
 struct ScheduleRepeatPicker: View {
     @Binding var selection: ScheduleRepeat
     let choices: [ScheduleRepeat]

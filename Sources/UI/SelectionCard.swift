@@ -61,20 +61,13 @@ private struct RowFrameReporter<ID: Hashable>: ViewModifier {
     }
 }
 
-/// カードの中身に使える高さ（一覧の高さから上下の間を引いたもの。カードを置く側が渡す）
-private struct SelectionCardMaxHeightKey: EnvironmentKey {
-    static let defaultValue: CGFloat = .infinity
-}
-
 extension EnvironmentValues {
     /// 操作のボタンを枠の下端に置くか（シートに入れたときだけ。シートの高さは中身によらず決まった段なので、
     /// ボタンの位置を中身の量で動かさない。2026-11-23）
     @Entry var selectionCardPinsActionsToBottom = false
 
-    var selectionCardMaxHeight: CGFloat {
-        get { self[SelectionCardMaxHeightKey.self] }
-        set { self[SelectionCardMaxHeightKey.self] = newValue }
-    }
+    /// カードの中身に使える高さ（一覧の高さから上下の間を引いたもの。カードを置く側が渡す）
+    @Entry var selectionCardMaxHeight: CGFloat = .infinity
 }
 
 /// カードの寸法（体感の値。画面で見て決める）

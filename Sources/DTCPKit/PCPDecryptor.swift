@@ -75,8 +75,6 @@ actor PCPDecryptor {
     private(set) var packetsDecrypted = 0
     /// これまでに渡した平文のバイト数
     private(set) var plaintextBytes = 0
-    /// いま持ち越している暗号文のバイト数（診断用）
-    var bufferedBytes: Int { pending.count }
 
     /// ヘッダを読むたびに呼ぶ（計測用。nonce は渡さない）
     private let onHeader: (@Sendable (PCPHeaderSummary) -> Void)?

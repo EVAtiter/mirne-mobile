@@ -120,6 +120,20 @@ struct ProgramDisplayTests {
         BroadcastEvent(tableID: 0x4E, serviceID: 1024, eventID: 1, start: start, duration: duration, title: "番組", text: "", lossless: true)
     }
 
+    @Test("終わった・予約できる・検索に出すの判定と、終わりの分からない番組の扱い")
+    func timeJudgements() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let end = start.addingTimeInterval(1800)
+        let program = event(start: start, duration: 1800)
+        #expect(!program.hasEnded(at: end.addingTimeInterval(-1)) && program.hasEnded(at: end))
+        #expect(program.isReservable(at: end.addingTimeInterval(-1)) && !program.isReservable(at: end))
+        #expect(program.isOnAirOrUpcoming(at: start) && !program.isOnAirOrUpcoming(at: end))
+        // 終わりが分からない番組：終わったことにしない・予約できない・始まる前だけ検索に出す
+        let open = event(start: start, duration: nil)
+        #expect(!open.hasEnded(at: end) && !open.isReservable(at: start))
+        #expect(open.isOnAirOrUpcoming(at: start.addingTimeInterval(-1)) && !open.isOnAirOrUpcoming(at: start))
+    }
+
     @Test("開始と終了を日本時間の「時:分」で出す")
     func timeRange() {
         #expect(ProgramDisplay.timeRange(event(start: SISample.date(2026, 11, 4, 21, 0), duration: 3600)) == "21:00〜22:00")

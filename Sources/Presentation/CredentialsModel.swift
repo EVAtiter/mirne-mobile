@@ -58,7 +58,7 @@ public final class CredentialsModel {
 
     /// 2 つのファイル（証明書と秘密鍵。順は問わない）から取り込む。中身はバイナリ・16 進・base64 のどれでもよい
     public func importFiles(_ files: [Data]) async {
-        await perform { store, _ in
+        await perform { store in
             guard files.count == 2 else {
                 throw DTCPError.validation("dtcp:input", "choose exactly two files (certificate and private key)")
             }
@@ -83,7 +83,7 @@ public final class CredentialsModel {
     /// pydtcpip の credentials.env から取り込む
     public func importDotEnv(_ data: Data) async {
         let environment = environment
-        await perform { store, _ in
+        await perform { store in
             let pair = try DTCPCredentialInput.decodeDotEnv(data, environment: environment,
                                                             certificateLength: DTCPCertificate.length,
                                                             privateKeyLength: DTCPCredentials.privateKeyLength)
@@ -98,18 +98,18 @@ public final class CredentialsModel {
 
     /// 消す
     public func delete() async {
-        await perform { store, _ in try store.delete() }
+        await perform { store in try store.delete() }
     }
 
     /// 画面のスレッドの外で保存先を触り、終わったら要約を読み直す
-    private func perform(_ work: @escaping @Sendable (any DTCPCredentialStore, Void) throws -> Void) async {
+    private func perform(_ work: @escaping @Sendable (any DTCPCredentialStore) throws -> Void) async {
         guard !isWorking else { return }
         isWorking = true
         error = nil
         defer { isWorking = false }
         let store = store
         do {
-            try await Task.detached { try work(store, ()) }.value
+            try await Task.detached { try work(store) }.value
         } catch {
             self.error = ErrorText.present(error)
         }

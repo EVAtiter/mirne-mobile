@@ -166,14 +166,9 @@ struct MainView: View {
                 // ボタンの丸い板は上の帯が付ける（各画面の帯の部品は自分で板を付けるので使わない）
                 ToolbarItemGroup(placement: .primaryAction) {
                     if let watchLive {
-                        Button { watchLive(nil) } label: { Label("ライブ", systemImage: LiveSymbol.watch) }
-                            .labelStyle(.iconOnly)
-                            .help("ライブで見る（前に見た局）")
-                            .disabled(!environment.canWatchLive)
+                        WatchLiveButton(disabled: !environment.canWatchLive) { watchLive(nil) }.labelStyle(.iconOnly)
                     }
-                    Button(action: openSettings) { Label("設定", systemImage: MainToolbarSymbol.settings) }
-                        .labelStyle(.iconOnly)
-                        .help("設定を開く")
+                    OpenSettingsButton(action: openSettings).labelStyle(.iconOnly)
                 }
             }
         }
@@ -211,7 +206,7 @@ struct MainView: View {
                           live: guideLive,
                           commandCenter: environment.mainCommands,
                           bands: guideBands)
-                    .navigationTitle("番組表")
+                    .navigationTitle(MainSection.guide.title)
                     // 寸法は静的に読まれるので、倍率・列の幅が変わったら番組表を作り直す
                     .id(sizing)
             } else {

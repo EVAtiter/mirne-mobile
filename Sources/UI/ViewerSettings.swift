@@ -1,4 +1,4 @@
-import CoreGraphics
+import Foundation
 
 // 視聴の画面の大きさと設定の鍵（macOS の視聴ウインドウと iPad の視聴の画面で共通）
 
@@ -16,8 +16,14 @@ enum ViewerLayout {
 
 /// 視聴の設定の鍵（UserDefaults）
 enum ViewerSettingsKey {
-    /// 起動したときに字幕を出すか（未設定なら出さない。mirne と同じ）
+    /// 起動したときに字幕を出すか（既定は `defaultCaptionsByDefault`。mirne と同じ）
     static let captionsByDefault = "captionsByDefault"
+    /// 起動したときに字幕を出すかの既定（設定の画面と起動のときで共通）
+    static let defaultCaptionsByDefault = false
+    /// 保存した設定（未設定なら既定）
+    static var savedCaptionsByDefault: Bool {
+        UserDefaults.standard.object(forKey: captionsByDefault) as? Bool ?? defaultCaptionsByDefault
+    }
     /// 視聴ウィンドウを常に最前面にするか（未設定なら通常。mirne と同じ鍵の名前）
     static let alwaysOnTop = "alwaysOnTop"
 }

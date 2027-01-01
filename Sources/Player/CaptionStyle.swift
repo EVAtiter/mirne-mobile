@@ -5,7 +5,7 @@ import Foundation
 public enum CaptionFlash {
     /// 半周期（90 kHz。0.5 秒）。字幕を出した時刻から数え、正相はこの間出してこの間消し、逆相はその逆。
     /// 描く側は時計を見る間隔（30 ms）ごとに決め直すので、その幅でずれる
-    public static let halfPeriod: Int64 = 45_000
+    public static let halfPeriod: Int64 = MPEGClock.ticks(rounding: 0.5)
 }
 
 extension CaptionCue {

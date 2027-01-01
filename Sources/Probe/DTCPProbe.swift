@@ -113,7 +113,7 @@ enum StreamCommand {
     /// 受信を続ける既定の秒数
     static let defaultSeconds = 20.0
     /// 音声の PES の PTS の飛びと見なす差（90 kHz。200 ms）
-    nonisolated static let audioGapThreshold: Int64 = 18_000
+    nonisolated static let audioGapThreshold: Int64 = MPEGClock.ticks(rounding: 0.2)
     /// 音声の PTS の飛びを並べる上限
     nonisolated static let audioGapListLimit = 10
     /// 受信の上限の既定（MiB）

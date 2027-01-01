@@ -42,7 +42,7 @@ enum AKESocket {
 final class AKESocketConnection: AKEConnection {
     /// ソケットの記述子（閉じたら -1）
     private let descriptor: Mutex<Int32>
-    private let queue = DispatchQueue(label: "com.slack-kingdom.mirne-mobile.ake-socket")
+    private let queue = DispatchQueue(label: "\(AppLog.subsystem).ake-socket")
 
     private init(fd: Int32) {
         descriptor = Mutex(fd)

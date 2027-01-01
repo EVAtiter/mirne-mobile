@@ -393,7 +393,7 @@ func runEPG() async throws {
     let store = try EPGStore(fileURL: storeURL)
     store.save(result.sections, receivedAt: Date())
     await store.flushed()
-    let stored = store.storedServices()
+    let stored = await store.storedServices()
     var total = 0
     var perDay: [String: Int] = [:]
     let day = DateFormatter()

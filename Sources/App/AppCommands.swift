@@ -106,10 +106,11 @@ private struct FileMenuItems: View {
         return model.deletionBlocker(title) == nil
     }
 
-    /// 予約を削除できるか（予約のシートの削除のボタンと同じ決まり：録画中の予約は消さない・つながっていないときは押せない）
+    /// 予約を削除できるか（予約のシートの削除のボタンと同じ決まり）
     private var canDeleteSchedule: Bool {
         guard let schedule = environment.mainCommands.schedules?.selectedSchedule else { return false }
-        return ScheduleTiming(schedule, now: Date()).allowsDeletion && environment.isNasneOnline
+        return ScheduleDeletion.isAllowed(timing: ScheduleTiming(schedule, now: Date()),
+                                          edit: environment.mainCommands.scheduleEdit?.phase, isOnline: environment.isNasneOnline)
     }
 }
 
@@ -171,8 +172,11 @@ private struct ControlMenuItems: View {
         let viewer = viewerIsKey == true
         // メディアは OS の標準の再生画面が操作を受け持つので、録画・ライブのときだけ
         let playing = environment.isPlayingBroadcast
-        let live = playback.kind == .live
+        // `kind` は止めた後も前の値のまま残るので、再生している間だけ見る（ライブの後にメディアを出したときなど）
+        let live = playing && playback.kind == .live
         let recording = playing && !live
+        // 字幕・ミュート・音量は録画・ライブの再生系のもので、メディアには効かない（見えない所で設定だけが変わる）
+        let media = environment.mediaPlayback != nil
 
         Button(playback.state == .paused ? "再生" : "一時停止") { environment.togglePause() }
         .keyboardShortcut(.space, modifiers: [])
@@ -213,31 +217,30 @@ private struct ControlMenuItems: View {
         .disabled(!viewer || !live)
 
         Divider()
-        let audio = playback.engine.audioStatus
         Button("音声を切り替える") { playback.cycleAudio() }
             .keyboardShortcut("a", modifiers: [])
-            .disabled(!viewer || audio.tracks.count < 2 || playback.state.isStarting)
+            .disabled(!viewer || !playback.canChangeAudio)
         Menu("二重音声") {
             ForEach(DualMonoChannel.allCases, id: \.self) { channel in
                 Toggle(DualMonoLabel.text(channel), isOn: Binding(get: { playback.dualMonoChannel == channel },
                                                                   set: { _ in playback.selectDualMono(channel) }))
             }
         }
-        .disabled(!viewer || audio.layout != .dualMono)
+        .disabled(!viewer || !playback.canChangeDualMono)
         Toggle("字幕", isOn: Binding(get: { environment.captions.isEnabled }, set: { environment.captions.isEnabled = $0 }))
             .keyboardShortcut("c", modifiers: [])
-            .disabled(!viewer)
+            .disabled(!viewer || media)
 
         Divider()
         Toggle("ミュート", isOn: Binding(get: { playback.isMuted }, set: { playback.isMuted = $0 }))
             .keyboardShortcut("m", modifiers: [])
-            .disabled(!viewer)
+            .disabled(!viewer || media)
         Button("音量を上げる") { environment.stepVolume(up: true) }
             .keyboardShortcut(.upArrow, modifiers: .command)
-            .disabled(!viewer)
+            .disabled(!viewer || media)
         Button("音量を下げる") { environment.stepVolume(up: false) }
             .keyboardShortcut(.downArrow, modifiers: .command)
-            .disabled(!viewer)
+            .disabled(!viewer || media)
     }
 
     /// リモコンキーの項目の名前（「1　局名」。替わる先の局が無ければ〔BS・CS を見ているときも〕キーだけ）

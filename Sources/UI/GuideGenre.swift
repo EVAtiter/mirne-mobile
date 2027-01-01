@@ -37,52 +37,7 @@ enum GuideGenreLayout {
     static let backgroundOpacity: Double = 0.22
 }
 
-/// ジャンルの大分類（ARIB STD-B10 の content_nibble_level_1）。色はこの単位で付ける
-enum GuideGenreCategory: UInt8, CaseIterable, Identifiable {
-    case news = 0x0
-    case sports = 0x1
-    case information = 0x2
-    case drama = 0x3
-    case music = 0x4
-    case variety = 0x5
-    case movie = 0x6
-    case anime = 0x7
-    case documentary = 0x8
-    case theater = 0x9
-    case hobby = 0xA
-    case welfare = 0xB
-    case other = 0xF
-
-    var id: UInt8 { rawValue }
-
-    /// 番組のジャンルの大分類。予備（0xC・0xD）は「その他」に入れる
-    init(_ genre: ProgramGenre) {
-        self = GuideGenreCategory(rawValue: genre.major) ?? .other
-    }
-
-    /// 番組のジャンルがこの大分類か（番組の検索をジャンルで絞る。ジャンルの無い番組はどの大分類でもない）
-    func includes(_ genre: ProgramGenre?) -> Bool {
-        genre.map { GuideGenreCategory($0) == self } ?? false
-    }
-
-    var name: LocalizedStringKey {
-        switch self {
-        case .news: "ニュース／報道"
-        case .sports: "スポーツ"
-        case .information: "情報／ワイドショー"
-        case .drama: "ドラマ"
-        case .music: "音楽"
-        case .variety: "バラエティ"
-        case .movie: "映画"
-        case .anime: "アニメ／特撮"
-        case .documentary: "ドキュメンタリー／教養"
-        case .theater: "劇場／公演"
-        case .hobby: "趣味／教育"
-        case .welfare: "福祉"
-        case .other: "その他"
-        }
-    }
-
+extension ProgramGenreCategory {
     /// 既定の色（sRGB の 16 進）。色相が隣り合うジャンルどうしで紛れないように選んだ
     var defaultHex: String {
         switch self {
@@ -103,66 +58,17 @@ enum GuideGenreCategory: UInt8, CaseIterable, Identifiable {
     }
 }
 
-/// ジャンルごとの色と、色を付けるか。設定で変えた色だけを持ち、無いものは既定の色を使う。
-/// 色を付けないジャンルの番組は、番組表でジャンルの無い番組と同じに出す
-struct GuideGenreColors: Codable, Equatable {
-    /// 大分類（rawValue）→ sRGB の 16 進
-    var custom: [UInt8: String] = [:]
-    /// 色を付けない大分類（rawValue）。既定はすべてに付ける
-    var uncolored: Set<UInt8> = []
-
-    func color(for category: GuideGenreCategory) -> Color {
-        Color(hex: custom[category.rawValue] ?? category.defaultHex) ?? .gray
-    }
-
-    mutating func set(_ color: Color, for category: GuideGenreCategory) {
-        let hex = color.hexString
-        custom[category.rawValue] = hex == category.defaultHex ? nil : hex
-    }
-
-    /// このジャンルの番組に色を付けるか
-    func isColored(_ category: GuideGenreCategory) -> Bool {
-        !uncolored.contains(category.rawValue)
-    }
-
-    mutating func setColored(_ colored: Bool, for category: GuideGenreCategory) {
-        if colored {
-            uncolored.remove(category.rawValue)
-        } else {
-            uncolored.insert(category.rawValue)
-        }
-    }
-
-    /// 色がすべて既定か（「既定の色に戻す」で使う。色を付けるかどうかは含めない）
-    var isDefault: Bool { custom.isEmpty }
-}
-
-extension GuideGenreColors {
-    private enum CodingKeys: String, CodingKey {
-        case custom
-        case uncolored
-    }
-
-    /// 前の版（1.1.x）の記録には `uncolored` が無いので、無ければすべてに色を付ける（変えた色は残す）
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        custom = try container.decodeIfPresent([UInt8: String].self, forKey: .custom) ?? [:]
-        uncolored = try container.decodeIfPresent(Set<UInt8>.self, forKey: .uncolored) ?? []
-    }
-}
-
 /// ジャンルの色を前もって作った表。番組の欄ごとに色の文字列を読み直さないよう、番組表を描くたびに 1 回だけ作って配る。
-/// 色を付けないジャンルは表に入れない
 struct GuideGenrePalette: Equatable {
-    private let colors: [GuideGenreCategory: Color]
+    private let colors: [ProgramGenreCategory: Color]
 
-    init(_ colors: GuideGenreColors) {
-        self.colors = Dictionary(uniqueKeysWithValues: GuideGenreCategory.allCases.filter(colors.isColored).map { ($0, colors.color(for: $0)) })
+    init() {
+        colors = Dictionary(uniqueKeysWithValues: ProgramGenreCategory.allCases.map { ($0, Color(hex: $0.defaultHex) ?? .gray) })
     }
 
-    /// 番組のジャンルの色。色を付けないジャンルなら nil（ジャンルの無い番組と同じに出す）
+    /// 番組のジャンルの色
     func color(for genre: ProgramGenre) -> Color? {
-        colors[GuideGenreCategory(genre)]
+        colors[ProgramGenreCategory(genre)]
     }
 }
 

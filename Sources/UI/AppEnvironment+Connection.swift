@@ -21,8 +21,19 @@ extension AppEnvironment {
         let registration = services.registration
         connectionCheckTask = Task { [weak self] in
             await self?.runConnectionCheck(registration: registration, trigger: trigger)
-            self?.connectionCheckTask = nil
+            // 取り消されていれば、もう次の確かめに替わっているかもしれない
+            if !Task.isCancelled { self?.connectionCheckTask = nil }
         }
+    }
+
+    /// 確かめている最中の仕事をやめ、つながりの表示を戻す（見る台を替える・足す・外すとき）。
+    /// やめないと、前の台の結果（見つからないなど）が替えた台の表示になり、替えた台の確かめも始まらない。
+    /// 取り消しも書き込みも MainActor で行うので、確かめる側は待った後に `Task.isCancelled` を見てから `connection` に書く。
+    /// 確かめの仕事の中（`moveConnection`）からは呼ばない（自分を取り消すことになる）
+    func cancelConnectionCheck() {
+        connectionCheckTask?.cancel()
+        connectionCheckTask = nil
+        connection = .connected
     }
 
     /// ネットワークの切り替えを見張る（起動のときに 1 回）
@@ -51,10 +62,13 @@ extension AppEnvironment {
         // 今のアドレスで確かめる
         do {
             let accepted = try await setup.checkConnection.verify(registration)
+            guard !Task.isCancelled else { return }
             // 拒まれた（登録が外れたなど）のはアドレスの問題ではないので、探さない
             logger.info("接続の確かめ（\(trigger.rawValue, privacy: .public)）: 今のアドレスに届いた・登録 \(accepted ? "通った" : "拒まれた", privacy: .public)")
             connection = .connected
             await refreshBoxName()
+            return
+        } catch where Task.isCancelled {
             return
         } catch where NasneReachability.isUnreachable(error) {
             logger.info("接続の確かめ（\(trigger.rawValue, privacy: .public)）: 今のアドレスに届かない。探し直す")
@@ -66,14 +80,18 @@ extension AppEnvironment {
         // 記述の UDN が同じ nasne を探す
         connection = .searching
         do {
-            guard let device = try await setup.relocate(registration.udn) else {
+            let found = try await setup.relocate(registration.udn)
+            guard !Task.isCancelled else { return }
+            guard let device = found else {
                 logger.info("探し直し: 見つからない・\(started.elapsedMilliseconds, privacy: .public) ms")
                 connection = .notFound
                 return
             }
             let moved = RegisteredNasne(host: device.host, udn: registration.udn, friendlyName: registration.friendlyName,
                                         macAddress: registration.macAddress, registeredAt: registration.registeredAt)
-            guard try await setup.checkConnection.verify(moved) else {
+            let accepted = try await setup.checkConnection.verify(moved)
+            guard !Task.isCancelled else { return }
+            guard accepted else {
                 logger.error("探し直し: 見つけた nasne で登録が通らない")
                 connection = .notFound
                 return
@@ -84,10 +102,13 @@ extension AppEnvironment {
                 logger.info("探し直し: 同じアドレスで見つかった・\(started.elapsedMilliseconds, privacy: .public) ms")
             } else {
                 try await moveConnection(to: moved, device: device)
+                guard !Task.isCancelled else { return }
                 logger.info("探し直し: 新しいアドレスで見つけ、登録を書き換えた・\(started.elapsedMilliseconds, privacy: .public) ms")
             }
             connection = .connected
             await refreshBoxName()
+        } catch where Task.isCancelled {
+            return
         } catch {
             logger.error("探し直し: 失敗（\(NasneDiagnostics.summary(error), privacy: .public)）")
             connection = .notFound
@@ -118,7 +139,7 @@ final class NetworkPathWatcher {
                                                interfaces: path.availableInterfaces.map(\.name))
             Task { @MainActor in self?.update(snapshot) }
         }
-        monitor.start(queue: DispatchQueue(label: "com.slack-kingdom.mirne-mobile.network-path"))
+        monitor.start(queue: DispatchQueue(label: "\(AppLog.subsystem).network-path"))
     }
 
     private func update(_ snapshot: NetworkPathSnapshot) {

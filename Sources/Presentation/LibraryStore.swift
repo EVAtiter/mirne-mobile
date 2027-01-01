@@ -64,7 +64,7 @@ public final class LibraryStore: @unchecked Sendable {
     /// 録画の開始日時が分からない記録の、開始日時の列の値（主キーに NULL を入れないため。実際の日時と重ならない負の値）
     static let unknownRecordedStart: Double = -1
 
-    private let queue = DispatchQueue(label: "com.slack-kingdom.mirne-mobile.library")
+    private let queue = DispatchQueue(label: "\(AppLog.subsystem).library")
     /// SQLite の接続（`queue` の中だけで触る。閉じた後の読み書きは何もしない）
     private let database: SQLiteDatabase
     private static let logger = Logger(subsystem: AppLog.subsystem, category: "library")

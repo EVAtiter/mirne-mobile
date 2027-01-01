@@ -26,9 +26,11 @@ public enum ElementaryStreamFormat {
     /// PES の本体から MPEG-2 のシーケンスヘッダを探し、大きさを返す
     public static func mpeg2SequenceSize(_ payload: Data) -> VideoSize? {
         let bytes = [UInt8](payload)
-        guard bytes.count >= 8 else { return nil }
-        for i in 0...(bytes.count - 8)
-        where bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 && bytes[i + 3] == mpeg2SequenceHeaderCode {
+        var index = 0
+        // 大きさは開始符号と種類の後の 3 バイトにある。1 バイト余分に見る（前からの条件）
+        while let i = StartCode.next(in: bytes, from: index), i + 8 <= bytes.count {
+            index = i + StartCode.length
+            guard bytes[index] == mpeg2SequenceHeaderCode else { continue }
             let width = Int(bytes[i + 4]) << 4 | Int(bytes[i + 5]) >> 4
             let height = Int(bytes[i + 5] & 0x0F) << 8 | Int(bytes[i + 6])
             return VideoSize(width: width, height: height)
@@ -39,22 +41,15 @@ public enum ElementaryStreamFormat {
     /// PES の本体から H.264 の SPS を探し、切り取り後の大きさを返す
     public static func h264Size(_ payload: Data) -> VideoSize? {
         let bytes = [UInt8](payload)
-        guard bytes.count >= 4 else { return nil }
-        var i = 0
-        while i + 3 < bytes.count {
-            if bytes[i] == 0, bytes[i + 1] == 0, bytes[i + 2] == 1 {
-                let start = i + 3
-                if bytes[start] & 0x1F == h264SPSType {
-                    // 次の開始符号までが SPS
-                    var end = start + 1
-                    while end + 2 < bytes.count, !(bytes[end] == 0 && bytes[end + 1] == 0 && bytes[end + 2] == 1) { end += 1 }
-                    if end + 2 >= bytes.count { end = bytes.count }
-                    return parseSPS(Array(bytes[(start + 1)..<end]))
-                }
-                i = start
-            } else {
-                i += 1
+        var index = 0
+        while let code = StartCode.next(in: bytes, from: index), code + StartCode.length < bytes.count {
+            let start = code + StartCode.length
+            if bytes[start] & 0x1F == h264SPSType {
+                // 次の開始符号までが SPS
+                let end = StartCode.next(in: bytes, from: start + 1) ?? bytes.count
+                return parseSPS(Array(bytes[(start + 1)..<end]))
             }
+            index = start
         }
         return nil
     }

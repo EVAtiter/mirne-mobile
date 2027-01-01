@@ -72,6 +72,44 @@ struct InfoModelTests {
         #expect(count() == 2)
     }
 
+    @Test("決まった間の読み直しは、録画の始まり・終わりで変わる世代が同じなら録画の一覧を読まず、変わったら読む。世代が読めなければいつも読む")
+    func skipsRecordingListWhileUnchanged() async throws {
+        let http = fixtureHTTP()
+        let body = Mutex(#""recContentsList":{"generation":186},"tvTimerList":{"generation":85}"#)
+        http.respond("/status/liveStreamStatusListGet") { _ in
+            MockHTTP.Reply(status: 200, body: Data("{\"errorcode\":0,\(body.withLock { $0 })}".utf8))
+        }
+        let services = try services(http)
+        let monitor = LiveStatusMonitor(deviceInfo: services.deviceInfo, initialLink: .online)
+        let model = InfoModel(services: services, liveStatus: monitor)
+        func count(_ path: String) -> Int { http.sentRequests.filter { $0.url?.path == path }.count }
+        await monitor.poll()
+        await model.reload()
+        let titles = model.status.value?.recordingTitles
+        #expect(titles != nil && count("/XSRS") == 1)
+        await model.refreshQuietly()
+        #expect(count("/XSRS") == 1)
+        #expect(count("/status/HDDListGet") == 2)   // ほかの区画は読み直す
+        #expect(model.status.value?.recordingTitles == titles)
+        // 予約の一覧の世代（録画が始まる時刻に進む）だけが変わっても読む
+        body.withLock { $0 = #""recContentsList":{"generation":186},"tvTimerList":{"generation":86}"# }
+        await monitor.poll()
+        await model.refreshQuietly()
+        #expect(count("/XSRS") == 2)
+        body.withLock { $0 = #""recContentsList":{"generation":187},"tvTimerList":{"generation":86}"# }
+        await monitor.poll()
+        await model.refreshQuietly()
+        #expect(count("/XSRS") == 3)
+        // 画面を読み込み直すときは、いつも読む
+        await model.reload()
+        #expect(count("/XSRS") == 4)
+        body.withLock { $0 = #""tvTimerList":{"generation":86}"# }
+        await monitor.poll()
+        await model.refreshQuietly()
+        await model.refreshQuietly()
+        #expect(count("/XSRS") == 6)
+    }
+
     @Test("4 つの区画を読み込む（版は公式の表記・地域は表に無ければ数のまま・録画中は recordingFlag から）")
     func loadsAllSections() async throws {
         let model = InfoModel(services: try services(fixtureHTTP()))

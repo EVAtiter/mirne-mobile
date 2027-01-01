@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import VideoToolbox
 
 // VideoToolbox で復号する復号器（MPEG-2・H.264）に共通の部品。
@@ -33,18 +34,6 @@ final class PendingFrameTable: @unchecked Sendable {
     /// 番号のフレームを表から外して返す（もう外れていれば nil）
     func take(_ token: Int) -> PendingFrame? {
         lock.withLock { pending.removeValue(forKey: token) }
-    }
-}
-
-/// 復号の失敗の数（復号のコールバックは別のスレッドから呼ばれるので、鍵の下で数える）
-final class DecodeErrorCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-
-    var value: Int { lock.withLock { count } }
-
-    func increment() {
-        lock.withLock { count += 1 }
     }
 }
 
@@ -90,5 +79,110 @@ enum VideoToolboxSample {
                                           flags: [._EnableAsynchronousDecompression],
                                           frameRefcon: UnsafeMutableRawPointer(bitPattern: token),
                                           infoFlagsOut: nil)
+    }
+}
+
+/// VideoToolbox の復号のセッション（MPEG-2・H.264 で共通）。作る・頼む・結果を受ける・失敗を数える・捨てるを受け持つ。
+/// どのフレームを復号に回すかと、いつ作り直すかは、それぞれの復号器が決める
+/// （前は 2 つの復号器に同じ作りの写しがあり、使えなくなったセッションを作り直すのは H.264 だけだった）。
+///
+/// `rebuild`・`submit`・`discardIfInvalidated` は 1 つのスレッドから順に呼ぶ。結果のコールバックは VideoToolbox のスレッドから来る
+final class VideoToolboxSession: @unchecked Sendable {
+    private let onFrame: @Sendable (DecodedFrame) -> Void
+    /// ログに出す名前（「MPEG-2」「H.264」）
+    private let name: String
+    private let logger = Logger(subsystem: AppLog.subsystem, category: "video")
+    private var session: VTDecompressionSession?
+    private var format: CMVideoFormatDescription?
+    /// 復号に出したフレームのメタデータ
+    private let pending = PendingFrameTable()
+    /// コールバックのスレッドからも変わるもの
+    private let lock = NSLock()
+    private var errors = 0
+    private var invalidated = false
+
+    init(name: String, onFrame: @escaping @Sendable (DecodedFrame) -> Void) {
+        self.name = name
+        self.onFrame = onFrame
+    }
+
+    deinit { discard() }
+
+    /// 復号を頼めるか
+    var isReady: Bool { session != nil }
+    /// 復号の失敗の数
+    var decodeErrors: Int { lock.withLock { errors } }
+
+    /// 今のセッションを捨てて、この書式で作る（作れなければ `isReady` は偽のまま）
+    func rebuild(format: CMVideoFormatDescription) {
+        discard()
+        self.format = format
+        var callback = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: { reference, frameReference, status, _, imageBuffer, _, _ in
+                guard let reference else { return }
+                Unmanaged<VideoToolboxSession>.fromOpaque(reference).takeUnretainedValue()
+                    .finish(token: Int(bitPattern: frameReference), status: status, imageBuffer: imageBuffer)
+            },
+            // セッションは deinit で無効にするので、自分を強く参照しなくてよい
+            decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
+        let status = VTDecompressionSessionCreate(allocator: nil, formatDescription: format, decoderSpecification: nil,
+                                                  imageBufferAttributes: VideoToolboxSample.imageBufferAttributes,
+                                                  outputCallback: &callback, decompressionSessionOut: &session)
+        if status != noErr {
+            logger.error("\(self.name, privacy: .public) の VTDecompressionSessionCreate が失敗した: \(status, privacy: .public)")
+        }
+    }
+
+    /// 送ったものの復号が終わるまで待って、セッションを捨てる
+    func discard() {
+        if let session {
+            VTDecompressionSessionWaitForAsynchronousFrames(session)
+            VTDecompressionSessionInvalidate(session)
+        }
+        session = nil
+        lock.withLock { invalidated = false }
+    }
+
+    /// セッションが使えなくなっていたら（`kVTInvalidSessionErr`）捨てて true を返す。復号器は、次のフレームを頼む前に呼んで作り直す。
+    /// iOS はアプリが裏へ回るとハードウェアの復号のセッションを無効にするので、戻ってから同じ録画を張り直すと、
+    /// 書式が同じでセッションが作り直されず、復号が全部失敗して絵が出なくなる（2026-11-21・iPadOS 27.2.1 の H.264 で実測）
+    func discardIfInvalidated() -> Bool {
+        guard lock.withLock({ invalidated }) else { return false }
+        logger.info("\(self.name, privacy: .public) の復号のセッションが使えなくなったので作り直す")
+        discard()
+        return true
+    }
+
+    /// 1 フレームの復号を頼む（結果は `onFrame`。セッションが無ければ何もしない）
+    func submit(_ data: Data, pts: Int64, dts: Int64?, sequence: MPEG2Sequence, picture: MPEG2PictureInfo) {
+        guard let session, let format,
+              let sample = VideoToolboxSample.make(data, pts: pts, dts: dts, format: format) else { return }
+        let token = pending.register(PendingFrame(pts: pts, sequence: sequence, picture: picture))
+        let status = VideoToolboxSample.decode(sample, session: session, token: token)
+        if status != noErr { finish(token: token, status: status, imageBuffer: nil) }
+    }
+
+    /// 送ったものの復号が終わるまで待つ
+    func flush() {
+        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+    }
+
+    /// 1 フレームの結果。同じ番号で 2 度呼ばれても（頼んだときの失敗とコールバック）1 度だけ扱う
+    func finish(token: Int, status: OSStatus, imageBuffer: CVImageBuffer?) {
+        guard let frame = pending.take(token) else { return }
+        guard status == noErr, let imageBuffer else {
+            recordFailure(status)
+            return
+        }
+        onFrame(DecodedFrame(pixelBuffer: imageBuffer, pts: frame.pts, sequence: frame.sequence, picture: frame.picture))
+    }
+
+    /// 失敗を数え、セッションが使えなくなった誤りなら覚えておく
+    func recordFailure(_ status: OSStatus) {
+        lock.withLock {
+            errors += 1
+            if status == kVTInvalidSessionErr { invalidated = true }
+        }
+        logger.debug("\(self.name, privacy: .public) の復号に失敗した: \(status, privacy: .public)")
     }
 }

@@ -19,7 +19,7 @@ private func catalogHTTP() -> MockHTTP {
     return http
 }
 
-private func services(_ http: MockHTTP) throws -> NasneServices {
+private func services(_ http: any HTTPExchanging) throws -> NasneServices {
     try NasneServices.live(registration: RegisteredNasne(host: NasneFixture.host, udn: "uuid:test", friendlyName: "test",
                                                          macAddress: "00:00:5e:00:53:01"),
                            device: NasneDevice.direct(host: NasneFixture.host), client: http)
@@ -94,6 +94,37 @@ struct RecordingsModelTests {
         #expect(model.visibleTitles.isEmpty)
         model.viewingFilter = .interrupted
         #expect(model.visibleTitles.count == 2)
+    }
+
+    @Test("一覧とまとめは前の結果を使い回しても、並べ替え・絞り込み・局の並び・視聴の記録が変われば作り直し、画面にも変わったことが伝わる")
+    func reusedArrangementFollowsChanges() async throws {
+        let viewing = ViewingRecorder(udn: "uuid:test", library: nil)
+        let model = RecordingsModel(services: try services(catalogHTTP()), viewing: viewing)
+        #expect(model.visibleTitles.isEmpty && model.visibleGroups.isEmpty)
+        await model.reload()
+        let all = try #require(model.titles.value)
+
+        /// 一度読んで覚えさせてから変え、変わったことが伝わるか・作り直した結果が覚えを使わない計算と同じかを見る
+        func check(_ what: String, _ change: () -> Void) {
+            _ = (model.visibleTitles, model.visibleGroups)
+            let notified = Mutex(false)
+            withObservationTracking { _ = (model.visibleTitles, model.visibleGroups) } onChange: { notified.withLock { $0 = true } }
+            change()
+            #expect(notified.withLock { $0 }, "\(what)")
+            #expect(model.visibleTitles == model.arrange(all), "\(what)")
+            #expect(model.visibleGroups == model.groups(all), "\(what)")
+        }
+        check("並べ替え") { model.sortOrder = .oldestFirst }
+        check("局の並び") { model.sortOrder = .channel; model.channelOrder = [all[1].channel?.serviceID ?? 0: 0] }
+        check("検索") { model.searchText = all[0].title }
+        check("検索を戻す") { model.searchText = "" }
+        check("視聴の状態") { model.viewingFilter = .interrupted }
+        #expect(model.visibleTitles.count == 2)
+        check("視聴の記録") {
+            viewing.begin(all[0])
+            viewing.record(PlaybackCheckpoint(position: 1800, duration: 1800, ended: true))
+        }
+        #expect(model.visibleTitles.map(\.id) == [all[1].id])
     }
 
     @Test("選んだ録画は、読み込み直してもあれば選んだまま。無くなれば外す")
@@ -520,9 +551,102 @@ private final class DeletingNasne: @unchecked Sendable {
     }
 }
 
+/// 要求か応答を 1 回だけ手元で止める HTTP の部品（本文に `word` を含むもの。削除と一覧の読み直しの重なりを作る）
+private actor GatedHTTP: HTTPExchanging {
+    private let base: MockHTTP
+    private var beforeSending: String?
+    private var beforeReplying: String?
+    private var held: [String: CheckedContinuation<Void, Never>] = [:]
+
+    init(base: MockHTTP) { self.base = base }
+
+    /// 次の要求を、nasne に渡す前で止める
+    func holdRequest(_ word: String) { beforeSending = word }
+    /// 次の要求を、nasne が答えた後（返す前）で止める
+    func holdReply(_ word: String) { beforeReplying = word }
+    func release(_ word: String) { held.removeValue(forKey: word)?.resume() }
+    func waitUntilHeld(_ word: String) async throws {
+        while held[word] == nil { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let body = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+        if let word = beforeSending, body.contains(word) {
+            beforeSending = nil
+            await withCheckedContinuation { held[word] = $0 }
+        }
+        let reply = try await base.send(request)
+        if let word = beforeReplying, body.contains(word) {
+            beforeReplying = nil
+            await withCheckedContinuation { held[word] = $0 }
+        }
+        return reply
+    }
+}
+
 @MainActor
 @Suite("録画の削除")
 struct RecordingDeletionTests {
+    @Test("消している間にほかの読み直しが消す前の一覧を読んでいても、読み終わるのを待って読み直し、「残っています」と言わない")
+    func overlapsWithReload() async throws {
+        let nasne = DeletingNasne()
+        let http = GatedHTTP(base: nasne.http)
+        let model = RecordingsModel(services: try services(http))
+        await model.reload()
+        let target = try #require(model.titles.value?.first)
+
+        await http.holdRequest("X_DeleteTitle")
+        let deletion = Task { await model.delete(target) }
+        try await http.waitUntilHeld("X_DeleteTitle")
+        // 消す前の一覧を読んだところで止める
+        await http.holdReply("X_GetTitleList")
+        let reload = Task { await model.reload() }
+        try await http.waitUntilHeld("X_GetTitleList")
+        await http.release("X_DeleteTitle")
+        // 削除が通り、確かめの読み直しに進むまで待つ
+        while nasne.deleteRequests.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        await http.release("X_GetTitleList")
+
+        #expect(await deletion.value == nil)
+        await reload.value
+        #expect(model.titles.value?.contains { $0.id == target.id } == false)
+    }
+
+    @Test("消している間は、見回りからの読み直しを始めない。済んだ後に呼ばれたら読む")
+    func noAutomaticRefreshWhileDeleting() async throws {
+        let nasne = DeletingNasne()
+        let http = GatedHTTP(base: nasne.http)
+        let generation = Mutex(186)
+        nasne.http.respond("/status/liveStreamStatusListGet") { _ in
+            MockHTTP.Reply(status: 200, body: Data(#"{"errorcode":0,"recContentsList":{"generation":\#(generation.withLock { $0 })}}"#.utf8))
+        }
+        let services = try services(http)
+        let monitor = LiveStatusMonitor(deviceInfo: services.deviceInfo, initialLink: .online)
+        let model = RecordingsModel(services: services, liveStatus: monitor)
+        func lists() -> Int { nasne.http.sentRequests.filter { $0.url?.path == "/XSRS" }.count }
+        await monitor.poll()
+        await model.reload()
+        let target = try #require(model.titles.value?.first)
+
+        await http.holdRequest("X_DeleteTitle")
+        let deletion = Task { await model.delete(target) }
+        try await http.waitUntilHeld("X_DeleteTitle")
+        generation.withLock { $0 = 187 }
+        await monitor.poll()
+        let before = lists()
+        await model.refreshIfChanged()
+        #expect(lists() == before)
+        await http.release("X_DeleteTitle")
+        #expect(await deletion.value == nil)
+
+        generation.withLock { $0 = 188 }
+        await monitor.poll()
+        let after = lists()
+        await model.refreshIfChanged()
+        #expect(lists() == after + 1)
+    }
+
     @Test("一覧の ID のまま X_DeleteTitle を 1 回送り、読み直した一覧から消えて、選択も外れる")
     func deletes() async throws {
         let nasne = DeletingNasne()

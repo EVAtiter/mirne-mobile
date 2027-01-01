@@ -24,6 +24,11 @@ struct MPEG2PictureIntake {
         gate.restart()
     }
 
+    /// 今のシーケンスを忘れる（復号器が使えなくなったとき）。同じシーケンスでも次のヘッダで作り直させ、それまでのピクチャは回さない
+    mutating func forgetSequence() {
+        sequence = nil
+    }
+
     /// 最初の I から始め直す（選局し直した・出しきったとき）
     mutating func restart() {
         gate.restart()

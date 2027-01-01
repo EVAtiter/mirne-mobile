@@ -2,6 +2,7 @@ import CoreVideo
 import Foundation
 import Synchronization
 import Testing
+import VideoToolbox
 
 // H.264 の復号と、録画の再生の部品。
 // 素材 Fixtures/video/*.h264 は ffmpeg の testsrc2 を libx264 で符号化したもの（放送の中身は含まない）：
@@ -53,8 +54,8 @@ private func accessUnits(_ data: Data) -> [Data] {
     return units
 }
 
-/// 復号したフレームを集める
-private final class FrameCollector: Sendable {
+/// 復号したフレームを集める（MPEG-2 の復号の試験でも使う）
+final class FrameCollector: Sendable {
     private let frames = Mutex<[DecodedFrame]>([])
     func add(_ frame: DecodedFrame) { frames.withLock { $0.append(frame) } }
     var all: [DecodedFrame] { frames.withLock { $0 } }
@@ -177,6 +178,25 @@ struct H264ParserTests {
 
 @Suite("H.264 の復号（VideoToolbox）")
 struct H264DecoderTests {
+    @Test("セッションが使えなくなったら、SPS・PPS が同じでも次のフレームで作り直して続ける")
+    func rebuildsInvalidatedSession() {
+        let units = accessUnits(NasneFixture.data("video/progressive_160x96.h264"))
+        let collector = FrameCollector()
+        let decoder = H264VideoDecoder { collector.add($0) }
+        func decodeAll() {
+            for (index, unit) in units.enumerated() {
+                decoder.decode(unit, pts: Int64(index) * 3003, dts: nil, damaged: false)
+            }
+            decoder.flush()
+        }
+        decodeAll()
+        decoder.session.recordFailure(kVTInvalidSessionErr)
+        decodeAll()
+        #expect(decoder.session.isReady)
+        #expect(collector.all.count == units.count * 2)
+        #expect(decoder.decodeErrors == 1)
+    }
+
     @Test("プログレッシブ・B フレームつきの 12 フレームを全部復号し、大きさとプログレッシブを渡す")
     func decodesProgressive() throws {
         let units = accessUnits(NasneFixture.data("video/progressive_160x96.h264"))

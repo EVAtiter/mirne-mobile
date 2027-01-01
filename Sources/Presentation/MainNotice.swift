@@ -84,7 +84,7 @@ public enum MainNotices {
         let detail = hasGivenUp
             ? "しばらく見つからないので、自動で確かめるのを止めました。電源とネットワークを確かめて、「探し直す」を押してください。"
             : "電源とネットワークを確かめてください。"
-        return MainNotice(id: "connection", kind: .error, title: "nasne が見つかりません", detail: detail, action: .retryConnection)
+        return MainNotice(id: "connection", kind: .error, title: MainNotice.offlineTitle, detail: detail, action: .retryConnection)
     }
 
     /// 録画一覧：読み込み中・更新中・読み込めなかった・更新できなかった（前の一覧を出している）・削除している・保護を切り替えている
@@ -128,7 +128,7 @@ public enum MainNotices {
     /// 番組表：開けない・更新中・更新できなかった
     public static func guide(canOpen: Bool, refreshState: ProgramGuideRefreshState?) -> MainNotice? {
         guard canOpen else {
-            return MainNotice(id: "guide", kind: .error, title: "番組表を開けません", detail: "この Mac に番組表を保存できませんでした。")
+            return MainNotice(id: "guide", kind: .error, title: "番組表を開けません", detail: "\(ThisDevice.name) に番組表を保存できませんでした。")
         }
         switch refreshState {
         case .checking, .fetching:
@@ -197,4 +197,9 @@ public final class MainNoticeCenter {
         let current = Set(state)
         if !dismissed.isSubset(of: current) { dismissed.formIntersection(current) }
     }
+}
+
+extension MainNotice {
+    /// nasne に届かないときの見出し（知らせ・情報の画面・切り替えの印・録画の操作を押せない理由で共通）
+    public static let offlineTitle = "nasne が見つかりません"
 }

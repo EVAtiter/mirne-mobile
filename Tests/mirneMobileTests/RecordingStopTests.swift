@@ -82,6 +82,12 @@ private final class RecordedStops: RecordingStopService, Sendable {
 
 @Suite("録画を止める")
 struct RecordingStopTests {
+    @Test("確かめの文は、番組名が空なら（番組名なし）")
+    func confirmBodyForUntitled() {
+        #expect(RecordingStop.confirmBody(time: "20:00", title: "架空番組").contains("架空番組"))
+        #expect(RecordingStop.confirmBody(time: "20:00", title: "").contains("（番組名なし）"))
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test("reservedInfoDelete に予約の ID と forceFlag=0 をトークン付きで送る（書き込み用の口へ・再試行しない）")

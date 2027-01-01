@@ -28,7 +28,7 @@ enum ProgramSearchQuery {
 struct ProgramSearchResults: View {
     let index: ProgramSearchIndex
     let query: String
-    @Binding var genre: GuideGenreCategory?
+    @Binding var genre: ProgramGenreCategory?
     let marks: ScheduleMarks
     /// 局のロゴの絵（serviceID ごと）
     let logos: [Int: Image]
@@ -47,9 +47,9 @@ struct ProgramSearchResults: View {
         return VStack(spacing: 0) {
             HStack(spacing: ScreenActionBarLayout.spacing) {
                 Picker("ジャンル", selection: $genre) {
-                    Text("すべてのジャンル").tag(GuideGenreCategory?.none)
+                    Text("すべてのジャンル").tag(ProgramGenreCategory?.none)
                     Divider()
-                    ForEach(GuideGenreCategory.allCases) { category in
+                    ForEach(ProgramGenreCategory.allCases) { category in
                         Text(category.name).tag(Optional(category))
                     }
                 }

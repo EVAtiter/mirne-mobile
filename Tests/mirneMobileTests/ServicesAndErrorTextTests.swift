@@ -58,6 +58,15 @@ struct ErrorTextTests {
         #expect(!withDetail.title.contains("診断だけに出す詳細") && !withDetail.message.contains("診断だけに出す詳細"))
     }
 
+    @Test("端末を指す言い方は、OS ごとの画面の部品から渡されたもの（iPhone・iPad で「この Mac」と言わない）")
+    func deviceWording() throws {
+        let texts = ErrorText.nasneMessages.values.map { $0.title + $0.message } + ErrorText.dtcpMessages.values.map { $0.title + $0.message }
+            + [MainNotices.guide(canOpen: false, refreshState: nil)?.detail ?? ""]
+        #expect(texts.allSatisfy { !$0.contains("この Mac") })
+        // 届かない（一覧・再生）・許可されていない・番組表を開けない
+        #expect(texts.filter { $0.contains(ThisDevice.name) }.count == 4)
+    }
+
     @Test("DTCP-IP の誤り・AKE の切断・URLError・知らない誤りも文言になる")
     func otherErrors() {
         for category in [DTCPError.Category.validation, .parse, .unreachable] {

@@ -181,6 +181,18 @@ private actor ResumeWrites: ResumePositionService {
     func setResumePosition(id: String, seconds: Double) async throws { sent.append((id, seconds)) }
 }
 
+/// 取り消しに応じず、なかなか答えない送り先
+private actor SlowResumeWrites: ResumePositionService {
+    static let delay: TimeInterval = 6
+    private(set) var finished = false
+    func setResumePosition(id: String, seconds: Double) async throws {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.delay) { continuation.resume() }
+        }
+        finished = true
+    }
+}
+
 @MainActor
 @Suite("再開位置の書き戻し")
 struct ResumeWriteBackTests {
@@ -211,6 +223,16 @@ struct ResumeWriteBackTests {
         let sent = await writes.sent
         #expect(sent.map(\.id) == ["1", "2", "3"])
         #expect(sent.map(\.seconds) == [300.7, 0, 0])
+    }
+
+    @Test("nasne が答えないときは、上限まで待って戻る（アプリを終えられる）")
+    func flushStopsAtLimit() async throws {
+        let writes = SlowResumeWrites()
+        let recorder = ViewingRecorder(udn: "uuid:a", library: nil, resumePositions: writes, defaults: try defaults())
+        recorder.begin(try title("1"))
+        recorder.record(PlaybackCheckpoint(position: 300, duration: 1800, ended: false, occasion: .left))
+        await recorder.flush()
+        #expect(await writes.finished == false)
     }
 
     @Test("同じ録画・同じ位置を続けて送らない（1 回の操作で二度知らせが来る）。間を置けば送る")

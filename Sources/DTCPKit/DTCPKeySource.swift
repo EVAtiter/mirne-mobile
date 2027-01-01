@@ -52,7 +52,8 @@ actor DTCPKeySource {
         let task = Task { try await reauthenticate() }
         reauthentication = task
         defer { reauthentication = nil }
-        let fresh = try await task.value
+        // 再生をやめたら認証し直しも取り消す（取り消さないと、応答しない nasne を認証の上限まで待って止まれない）
+        let fresh = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
         let old = session
         session = fresh
         await old.close()

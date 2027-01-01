@@ -63,7 +63,6 @@ public struct RecordingStopper: Sendable {
         return await stop(schedule)
     }
 
-    /// 番組表の放送中の番組の録画を止める。予約の一覧を読み直し、同じ局で今録画している予約を止める
     /// 何を止めるかで振り分ける（画面の 3 つの入口は、どれも `AppEnvironment.stopRecording` からこれを呼ぶ）
     public func stop(_ target: RecordingStopTarget) async -> ErrorPresentation? {
         switch target {
@@ -73,6 +72,7 @@ public struct RecordingStopper: Sendable {
         }
     }
 
+    /// 番組表の放送中の番組の録画を止める。予約の一覧を読み直し、同じ局で今録画している予約を止める
     public func stop(recordingOf event: BroadcastEvent, on channel: Channel) async -> ErrorPresentation? {
         let list: [RecordSchedule]
         do {
@@ -105,9 +105,9 @@ public enum RecordingStop {
     public static let confirmTitle = "この番組の録画を停止しますか？"
     /// 確かめの本文
     public static let confirmMessage = "ここまで録画した分は、録画として残ります。"
-    /// 確かめの本文の全体（1 行目に時刻と番組名、2 行目に `confirmMessage`。3 つの入口で同じ形）
+    /// 確かめの本文の全体（1 行目に時刻と番組名、2 行目に `confirmMessage`。3 つの入口で同じ形。番組名が空なら「（番組名なし）」）
     public static func confirmBody(time: String, title: String) -> String {
-        "\(time)　\(title)\n\(confirmMessage)"
+        "\(time)　\(ProgramTitleText.display(title))\n\(confirmMessage)"
     }
     /// 停止のボタンの説明（マウスを重ねたとき）
     public static let buttonHelp = "この番組の録画を停止する（ここまで録画した分は残ります）"

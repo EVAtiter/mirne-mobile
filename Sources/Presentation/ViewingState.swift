@@ -119,8 +119,10 @@ public struct PlaybackCheckpoint: Sendable, Equatable {
 
 /// 視聴の設定の鍵（UserDefaults）
 public enum ViewingSettingsKey {
-    /// 止めた位置を nasne へ書き戻すか（未設定なら書き戻す）
+    /// 止めた位置を nasne へ書き戻すか（既定は `defaultWritesResumePosition`）
     public static let writesResumePosition = "writesResumePositionToNasne"
+    /// 書き戻すかの既定（設定の画面と書き戻すときで共通）
+    public static let defaultWritesResumePosition = true
 }
 
 /// 視聴の状態を記録して見せる。登録した nasne ごとに 1 つ。
@@ -202,7 +204,7 @@ public final class ViewingRecorder {
     /// 同じ録画と位置を続けて送るときは送らない。失敗は知らせず（手元の記録は残る）、再試行しない
     private func writeBack(_ key: ViewingKey, state: ViewingState) {
         guard let resumePositions, !currentIsRecording,
-              defaults.object(forKey: ViewingSettingsKey.writesResumePosition) as? Bool ?? true else { return }
+              defaults.object(forKey: ViewingSettingsKey.writesResumePosition) as? Bool ?? ViewingSettingsKey.defaultWritesResumePosition else { return }
         let seconds = state.resumeSeconds ?? 0
         let at = now()
         if let last = lastWriteBack, last.key == key, last.seconds == Int(seconds),
@@ -220,11 +222,18 @@ public final class ViewingRecorder {
     public func flush() async {
         await pending?.value
         guard let writing else { return }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await writing.value }
-            group.addTask { try? await Task.sleep(for: ViewingPolicy.writeBackWaitLimit) }
-            await group.next()
-            group.cancelAll()
+        // task group で競わせない：group は負けた子（取り消しに応じない `writing.value` の待ち）が終わるまで戻らず、上限が効かない。
+        // 上限を過ぎた書き戻しは取り消さず、裏で続けさせる（台の切り替えでは、遅れても届けば再開位置が残る）
+        let (waiting, signal) = AsyncStream<Void>.makeStream()
+        Task {
+            await writing.value
+            signal.finish()
         }
+        let limit = Task {
+            try? await Task.sleep(for: ViewingPolicy.writeBackWaitLimit)
+            signal.finish()
+        }
+        for await _ in waiting {}
+        limit.cancel()
     }
 }

@@ -2,14 +2,6 @@ import Foundation
 
 // 番組表の予約済みの印。AppKit・SwiftUI に依存させない（iPad 版でも同じ照らし方にする）
 
-/// 予約の一覧から、番組表の番組が予約済みかを照らす。
-///
-/// - 番組に紐付けた予約（eventId あり）：帯域・serviceID・eventId が同じ番組
-/// - 手動の予約（eventId 0）：同じ帯域・serviceID で、時間が重なる番組（端が接しているだけは重ならない）。
-///   番組の始まりから終わりまでを含むときは番組に紐付けた予約と同じ印、一部だけ重なるときは別の印（2026-11-24。
-///   前は一部だけでも同じ印で、5 分の予約で 50 分の番組全体が予約済みに見えた）
-///
-/// 手動の予約は終わった後も一覧に残るので、録り終えた時間の番組にも印が付く
 /// 予約済みの印の種類
 public enum ScheduleMark: Sendable, Equatable {
     /// 番組の全体を録る（番組に紐付けた予約・番組を含む手動の予約）
@@ -18,6 +10,14 @@ public enum ScheduleMark: Sendable, Equatable {
     case part
 }
 
+/// 予約の一覧から、番組表の番組が予約済みかを照らす。
+///
+/// - 番組に紐付けた予約（eventId あり）：帯域・serviceID・eventId が同じ番組
+/// - 手動の予約（eventId 0）：同じ帯域・serviceID で、時間が重なる番組（端が接しているだけは重ならない）。
+///   番組の始まりから終わりまでを含むときは番組に紐付けた予約と同じ印、一部だけ重なるときは別の印（2026-11-24。
+///   前は一部だけでも同じ印で、5 分の予約で 50 分の番組全体が予約済みに見えた）
+///
+/// 手動の予約は終わった後も一覧に残るので、録り終えた時間の番組にも印が付く
 public struct ScheduleMarks: Sendable, Equatable {
     private struct ServiceKey: Hashable, Sendable {
         let broadcastingType: Int

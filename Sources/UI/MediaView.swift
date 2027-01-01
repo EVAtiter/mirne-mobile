@@ -32,7 +32,7 @@ struct MediaView: View {
                 kinds
             }
         }
-        .navigationTitle("メディア")
+        .navigationTitle(MainSection.media.title)
         // 開いていて前面にある間、中身の版（SystemUpdateID）を見回り、変わったら今の場所を読み直す
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }

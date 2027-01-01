@@ -200,6 +200,28 @@ struct MainBarTitle: View {
     }
 }
 
+/// 「ライブ」のボタン（各画面の帯と、上の帯で共通。板と形は置く側が付ける）
+struct WatchLiveButton: View {
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("ライブ", systemImage: LiveSymbol.watch) }
+            .disabled(disabled)
+            .help("ライブで見る（前に見た局）")
+    }
+}
+
+/// 「設定」のボタン（同じく共通）
+struct OpenSettingsButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { Label("設定", systemImage: MainToolbarSymbol.settings) }
+            .help("設定を開く")
+    }
+}
+
 /// 帯の右端の「ライブ」「設定」（どの OS も絵だけ。名前は `help` で出す。Mac も 2026-11-24 から絵だけ。前は広い窓で絵と文字）
 struct MainBarAccessoryButtons: View {
     @Environment(\.mainBarAccessories) private var accessories
@@ -208,12 +230,9 @@ struct MainBarAccessoryButtons: View {
         if let accessories {
             HStack(spacing: ScreenActionBarLayout.spacing) {
                 if let watchLive = accessories.watchLive {
-                    Button { watchLive() } label: { Label("ライブ", systemImage: LiveSymbol.watch) }
-                        .disabled(accessories.liveDisabled)
-                        .help("ライブで見る（前に見た局）")
+                    WatchLiveButton(disabled: accessories.liveDisabled, action: watchLive)
                 }
-                Button(action: accessories.openSettings) { Label("設定", systemImage: MainToolbarSymbol.settings) }
-                    .help("設定を開く")
+                OpenSettingsButton(action: accessories.openSettings)
             }
             .labelStyle(.iconOnly)
             // iOS は 1 つの丸い板にまとめる（ナビゲーションの帯のボタンのまとまりと同じ形。OS ごと）

@@ -5,6 +5,7 @@ name: mirne-mobile
 
 options:
   bundleIdPrefix: com.slack-kingdom
+  # 対応 OS の下限はここだけに書く（scripts/build-ffmpeg-ios.sh もここから読む）
   deploymentTarget:
     macOS: "15.0"
     iOS: "18.0"
@@ -19,13 +20,12 @@ configs:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MACOSX_DEPLOYMENT_TARGET: "15.0"
     # arm64 専用ビルド（共通ルールの方針）
     ARCHS: arm64
     ONLY_ACTIVE_ARCH: NO
     # 版とビルド番号はここだけに書く（Info.plist は $(MARKETING_VERSION) / $(CURRENT_PROJECT_VERSION) で参照する）
-    MARKETING_VERSION: "1.10.4"
-    CURRENT_PROJECT_VERSION: "35"
+    MARKETING_VERSION: "1.10.5"
+    CURRENT_PROJECT_VERSION: "36"
   configs:
     # xcodegen は #if DEBUG 用の DEBUG を自動定義しないので明示する
     Debug:
@@ -36,14 +36,12 @@ settings:
       DEPLOYMENT_POSTPROCESSING: YES
 
 # アプリ・計測用のコマンド・単体試験が共通で取り込むソース。
-# NasneKit（nasne との通信）と DTCPKit（DTCP-IP）は中身ができるまで無いので optional にしてある
+# NasneKit は nasne との通信、DTCPKit は DTCP-IP
 targetTemplates:
   CoreSources:
     sources:
       - path: Sources/NasneKit
-        optional: true
       - path: Sources/DTCPKit
-        optional: true
       - path: Sources/TSPipeline
       - path: Sources/SI
       - path: Sources/Player
@@ -201,7 +199,6 @@ targets:
         # macOS 版と同じ Bundle ID（OS が違えば同じでよい）
         PRODUCT_BUNDLE_IDENTIFIER: com.slack-kingdom.mirne-mobile
         INFOPLIST_FILE: Sources/iOSApp/Info.plist
-        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
         # iPhone と iPad（1.1.0 までは iPad だけ。2026-11-23 に iPhone も対象にした）
         TARGETED_DEVICE_FAMILY: "1,2"
         SKIP_INSTALL: NO
@@ -229,7 +226,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         # 試験のバンドルの中に同梱した FFmpeg のフレームワークを見つける
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @loader_path/Frameworks"
-        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
         TARGETED_DEVICE_FAMILY: "1,2"
 
 schemes:
